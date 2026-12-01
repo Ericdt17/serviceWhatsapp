@@ -1072,4 +1072,302 @@ describe("botHealthServer", () => {
       expect(sendText).not.toHaveBeenCalled();
     });
   });
+
+  describe("GET /internal/send-text/by-request/:requestId", () => {
+    const GROUP = "120363123456789012@g.us";
+    const TOKEN = { "X-Bot-Internal-Token": "test-secret" };
+    let dir;
+    let ledgerFile;
+    let nextPort = 37740;
+
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "send-text-lookup-"));
+      ledgerFile = path.join(dir, "ledger.json");
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    async function start(options) {
+      nextPort += 1;
+      process.env.BOT_HEALTH_PORT = String(nextPort);
+      process.env.BOT_HEALTH_BIND = "127.0.0.1";
+      serverInfo = startBotHealthServer({
+        getStatus: async () => ({ ready: true, clientReady: true }),
+        internalToken: "test-secret",
+        outboundEnabled: true,
+        ...options,
+      });
+      await new Promise((resolve) =>
+        serverInfo.server.once("listening", resolve)
+      );
+      return serverInfo.port;
+    }
+
+    function request(method, port, rawPath, headers = TOKEN) {
+      return new Promise((resolve, reject) => {
+        const req = http.request(
+          { hostname: "127.0.0.1", port, path: rawPath, method, headers },
+          (res) => {
+            let data = "";
+            res.on("data", (chunk) => {
+              data += chunk;
+            });
+            res.on("end", () => {
+              resolve({
+                status: res.statusCode,
+                body: data ? JSON.parse(data) : {},
+              });
+            });
+          }
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    }
+
+    function lookup(port, id, headers = TOKEN) {
+      return request(
+        "GET",
+        port,
+        `/internal/send-text/by-request/${id}`,
+        headers
+      );
+    }
+
+    it("returns 200 not_seen for an unknown id, never 404", async () => {
+      const port = await start({
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+
+      const res = await lookup(port, "never-sent");
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        success: true,
+        request_id: "never-sent",
+        status: "not_seen",
+        message_id: null,
+        error: null,
+      });
+    });
+
+    it("returns started for an id whose send has begun", async () => {
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      ledger.begin("req-1");
+      const port = await start({ sendTextLedger: ledger });
+
+      const res = await lookup(port, "req-1");
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        success: true,
+        request_id: "req-1",
+        status: "started",
+        message_id: null,
+        error: null,
+      });
+    });
+
+    it("returns sent with the message id", async () => {
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      ledger.begin("req-1");
+      ledger.markSent("req-1", "true_120363@g.us_ABC");
+      const port = await start({ sendTextLedger: ledger });
+
+      const res = await lookup(port, "req-1");
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        success: true,
+        request_id: "req-1",
+        status: "sent",
+        message_id: "true_120363@g.us_ABC",
+        error: null,
+      });
+    });
+
+    it("returns failed with the error code", async () => {
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      ledger.begin("req-1");
+      ledger.markFailed("req-1", "send_failed");
+      const port = await start({ sendTextLedger: ledger });
+
+      const res = await lookup(port, "req-1");
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        success: true,
+        request_id: "req-1",
+        status: "failed",
+        message_id: null,
+        error: "send_failed",
+      });
+    });
+
+    it("returns started, not not_seen, after a kill between send and record", async () => {
+      const beforeKill = createSendTextLedger({ filePath: ledgerFile });
+      beforeKill.begin("req-1"); // process killed before sent was written
+
+      const port = await start({
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+      const res = await lookup(port, "req-1");
+
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe("started");
+    });
+
+    it("reports the result of a send made through POST /internal/send-text", async () => {
+      const sendText = jest.fn().mockResolvedValue("true_120363@g.us_ABC");
+      const port = await start({
+        sendText,
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+      await post(
+        "/internal/send-text",
+        port,
+        { whatsapp_group_id: GROUP, message: "Colis livré", request_id: "req-1" },
+        TOKEN
+      );
+
+      const res = await lookup(port, "req-1");
+
+      expect(res.body.status).toBe("sent");
+      expect(res.body.message_id).toBe("true_120363@g.us_ABC");
+    });
+
+    it("answers while the bot is not ready", async () => {
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      ledger.begin("req-1");
+      ledger.markSent("req-1", "id-1");
+      const port = await start({
+        getStatus: async () => ({ ready: false, clientReady: false }),
+        sendTextLedger: ledger,
+      });
+
+      const res = await lookup(port, "req-1");
+
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe("sent");
+    });
+
+    it("decodes a URL-encoded id", async () => {
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      ledger.begin("req:1");
+      const port = await start({ sendTextLedger: ledger });
+
+      const res = await lookup(port, "req%3A1");
+
+      expect(res.status).toBe(200);
+      expect(res.body.request_id).toBe("req:1");
+      expect(res.body.status).toBe("started");
+    });
+
+    it("ignores a query string", async () => {
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      ledger.begin("req-1");
+      const port = await start({ sendTextLedger: ledger });
+
+      const res = await lookup(port, "req-1?trace=1");
+
+      expect(res.status).toBe(200);
+      expect(res.body.request_id).toBe("req-1");
+      expect(res.body.status).toBe("started");
+    });
+
+    it("returns 401 without a token and with a wrong token", async () => {
+      const port = await start({
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+
+      const missing = await lookup(port, "req-1", {});
+      const wrong = await lookup(port, "req-1", {
+        "X-Bot-Internal-Token": "nope",
+      });
+
+      expect(missing.status).toBe(401);
+      expect(missing.body.error).toBe("unauthorized");
+      expect(wrong.status).toBe(401);
+      expect(wrong.body.error).toBe("unauthorized");
+    });
+
+    it("returns 503 not_configured when the bot has no internal token", async () => {
+      const port = await start({
+        internalToken: null,
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+
+      const res = await lookup(port, "req-1");
+
+      expect(res.status).toBe(503);
+      expect(res.body.error).toBe("not_configured");
+    });
+
+    it("returns 400 validation_error for an invalid id", async () => {
+      const port = await start({
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+
+      const unsafe = await lookup(port, "bad%20id");
+      const tooLong = await lookup(port, "a".repeat(129));
+      const empty = await lookup(port, "");
+      const badEncoding = await lookup(port, "%E0%A4%A");
+
+      for (const res of [unsafe, tooLong, empty, badEncoding]) {
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe("validation_error");
+      }
+    });
+
+    it("returns 503 ledger_unavailable when the ledger failed to load", async () => {
+      fs.writeFileSync(ledgerFile, "{ not json", "utf8");
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      const port = await start({
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+
+      const res = await lookup(port, "req-1");
+
+      expect(res.status).toBe(503);
+      expect(res.body.error).toBe("ledger_unavailable");
+      expect(res.body.request_id).toBe("req-1");
+    });
+
+    it("returns 503 ledger_unavailable when no ledger is wired", async () => {
+      const port = await start({});
+
+      const res = await lookup(port, "req-1");
+
+      expect(res.status).toBe(503);
+      expect(res.body.error).toBe("ledger_unavailable");
+    });
+
+    it("returns 405 for a non-GET method on the lookup path", async () => {
+      const port = await start({
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+
+      const res = await request(
+        "DELETE",
+        port,
+        "/internal/send-text/by-request/req-1"
+      );
+
+      expect(res.status).toBe(405);
+      expect(res.body.error).toBe("method_not_allowed");
+    });
+
+    it("does not write to the ledger file", async () => {
+      const port = await start({
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+
+      await lookup(port, "never-sent");
+
+      expect(fs.existsSync(ledgerFile)).toBe(false);
+    });
+  });
 });

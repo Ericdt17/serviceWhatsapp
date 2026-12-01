@@ -9,7 +9,7 @@ or a retry. The lock is not a second queue. Durability of the queue stays in the
 **Branch:** `edjou/liv-221-whatsapp-bot-implement-reliable-queued-message`  
 **Base for PRs:** `main`  
 **Last updated:** 2026-12-01  
-**Current phase:** 2 Done · Phase 3 next
+**Current phase:** 3 Done · Phase 4 next
 
 ---
 
@@ -166,7 +166,7 @@ Do not reopen them without asking.
 | 0 | Preconditions and Linear gate | Done | Cursor, Claude Code | 2026-12-01 |
 | 1 | Send lock and minimum spacing | Done | Claude Code | 2026-12-01 |
 | 2 | Request id, durable ledger, result classes | Done | Claude Code | 2026-12-01 |
-| 3 | Lookup by request id | Not started | | |
+| 3 | Lookup by request id | Done | Claude Code | 2026-12-01 |
 | 4 | Health, allowlist, token, sanitized errors | Not started | | |
 | 5 | Contract, limits, regression | Not started | | |
 | 6 | Staging acceptance evidence | Not started | | |
@@ -316,7 +316,7 @@ Refs LIV-221
 
 ## Phase 3 — Lookup by request id
 
-**Status:** Not started  
+**Status:** Done  
 **Goal:** The backend can recover a result after a timeout or a kill. Unknown ids are `not_seen`, never an HTTP 404.
 
 ### Scope (TDD)
@@ -349,7 +349,12 @@ Refs LIV-221
 
 ### Exit notes
 
-- (fill when Done)
+- Done 2026-12-01. `GET /internal/send-text/by-request/:requestId` in `botHealthServer.js`. 200 for `not_seen`, `started`, `sent`, `failed`; 401 / 503 `not_configured` on the token; 400 `validation_error` for a missing or invalid id; 503 `ledger_unavailable`; 405 `method_not_allowed` for non-GET (added so other methods do not return a 404, which LIV-218 reads as "old bot").
+- Token-only gate: the lookup does not check `BOT_OUTBOUND_ENABLED` and does not need WhatsApp to be ready, so results can be recovered while the bot is disconnected or sending is disabled.
+- Read-only: a lookup never writes the ledger file.
+- Nginx: comment added to `deploy/nginx-bot-health.conf.example`; the existing `/internal/send-text` prefix location already proxies the route.
+- Verification: the scoped Jest files pass; full `npm test` 780 passed, 23 skipped, 0 failed.
+- Linear: requirements "Lookup endpoint" and "Classify results" ticked. Caveat on "Classify results": the permanent class is the 400 `validation_error` today; the 400 `group_not_allowed` arrives in Phase 4.
 
 ---
 
@@ -516,7 +521,7 @@ re-fetch Linear → propose flips → human OK → update Linear (not only this 
 
 - [x] Sends through the lock never overlap and respect `WA_SEND_MIN_INTERVAL_MS` (unit; live check in Phase 6)
 - [x] Same `request_id` returns one message id and does not send twice, including after reload (unit; live check in Phase 6)
-- [ ] Lookup after a kill between send and record is `started`
+- [x] Lookup after a kill between send and record is `started` (unit, reloaded file; live check in Phase 6)
 - [ ] Not ready is 503 and writes no `started` row
 - [ ] Allowlist refuses an unlisted group
 - [ ] Legacy send-text, send-document, and issue reminders still pass

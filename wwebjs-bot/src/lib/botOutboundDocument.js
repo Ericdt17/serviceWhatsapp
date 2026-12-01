@@ -133,6 +133,19 @@ function validateSendTextBody(body) {
   };
 }
 
+/**
+ * Same rule as the request_id field of POST /internal/send-text.
+ * @param {unknown} value
+ */
+function isValidRequestId(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= MAX_REQUEST_ID_LENGTH &&
+    REQUEST_ID_PATTERN.test(value)
+  );
+}
+
 const AMBIGUOUS_ERROR_NAMES = new Set(["TimeoutError", "ProtocolError"]);
 const AMBIGUOUS_ERROR_PATTERN =
   /timed out|timeout|target closed|session closed|protocol error|execution context was destroyed|frame was detached|detached frame|browser has disconnected|connection closed/i;
@@ -163,6 +176,7 @@ module.exports = {
   MAX_TEXT_MESSAGE_LENGTH,
   MAX_REQUEST_ID_LENGTH,
   isAmbiguousSendError,
+  isValidRequestId,
   normalizeWhatsappGroupId,
   validateSendDocumentBody,
   validateSendTextBody,

@@ -7,6 +7,7 @@ const {
   validateSendTextBody,
   verifyInternalToken,
   isAmbiguousSendError,
+  isValidRequestId,
 } = require("./botOutboundDocument");
 const { validateSendDocumentDmBody } = require("./botOutboundDocumentDm");
 const { validateSendTextDmBody } = require("./botOutboundTextDm");
@@ -17,6 +18,7 @@ const INTERNAL_SEND_PATH = "/internal/send-document";
 const INTERNAL_SEND_DOCUMENT_DM_PATH = "/internal/send-document-dm";
 const INTERNAL_SEND_TEXT_DM_PATH = "/internal/send-text-dm";
 const INTERNAL_SEND_TEXT_PATH = "/internal/send-text";
+const INTERNAL_SEND_TEXT_LOOKUP_PREFIX = "/internal/send-text/by-request/";
 const INTERNAL_REORGANIZE_DELIVERY_PATH = "/internal/reorganize-delivery-message";
 const INTERNAL_DRAFT_ISSUE_PATH = "/internal/draft-issue-from-notes";
 const INTERNAL_POLISH_ISSUE_REPORT_PATH = "/internal/polish-issue-report";
@@ -138,6 +140,7 @@ function assertInternalToken(req, res, internalToken) {
  * POST /internal/send-document → send PDF to WhatsApp group (backend only).
  * POST /internal/send-document-dm → send PDF DM to phone (backend only).
  * POST /internal/send-text → send plain text to WhatsApp group (backend only).
+ * GET /internal/send-text/by-request/:requestId → result of a queue send (backend only).
  * POST /internal/issue-reminders/send → DM Issue reminder to assignee (backend only).
  * POST /internal/reorganize-delivery-message → AI reorganize delivery paste (backend only).
  * POST /internal/draft-issue-from-notes → AI draft issue title+description (backend only).
@@ -588,6 +591,62 @@ function startBotHealthServer(options) {
     }
   }
 
+  /**
+   * Lookup of a queue send by request id (LIV-221). Always HTTP 200 for a
+   * known or unknown id: an unknown id is "not_seen", never 404, because the
+   * backend reads a 404 here as "this bot has no lookup route". Token-gated,
+   * read-only, and it does not need WhatsApp to be ready.
+   */
+  function handleSendTextLookup(req, res, path) {
+    if (!assertInternalToken(req, res, internalToken)) {
+      return;
+    }
+
+    let requestId = null;
+    try {
+      requestId = decodeURIComponent(
+        path.slice(INTERNAL_SEND_TEXT_LOOKUP_PREFIX.length)
+      );
+    } catch {
+      requestId = null;
+    }
+    if (!isValidRequestId(requestId)) {
+      jsonResponse(res, 400, {
+        success: false,
+        error: "validation_error",
+        message: "request_id in the path is missing or invalid",
+      });
+      return;
+    }
+
+    let entry;
+    try {
+      if (!sendTextLedger) {
+        throw new Error("no send ledger wired");
+      }
+      entry = sendTextLedger.get(requestId);
+    } catch (err) {
+      console.error(
+        `[health] send-text lookup: ledger unavailable requestId=${requestId}: ${err.message}`
+      );
+      jsonResponse(res, 503, {
+        success: false,
+        error: "ledger_unavailable",
+        message: "Send ledger is unavailable; the result cannot be looked up",
+        request_id: requestId,
+      });
+      return;
+    }
+
+    jsonResponse(res, 200, {
+      success: true,
+      request_id: requestId,
+      status: entry ? entry.status : "not_seen",
+      message_id: entry?.messageId ?? null,
+      error: entry?.error ?? null,
+    });
+  }
+
   async function handleIssueReminder(req, res) {
     if (
       !assertOutboundAllowed(req, res, {
@@ -1004,6 +1063,28 @@ function startBotHealthServer(options) {
       return;
     }
 
+    if (path && path.startsWith(INTERNAL_SEND_TEXT_LOOKUP_PREFIX)) {
+      if (req.method !== "GET") {
+        jsonResponse(res, 405, {
+          success: false,
+          error: "method_not_allowed",
+          message: "Use GET for the send-text lookup",
+        });
+        return;
+      }
+      try {
+        handleSendTextLookup(req, res, path);
+      } catch (err) {
+        console.error(`[health] send-text lookup error: ${err.message}`);
+        jsonResponse(res, 500, {
+          success: false,
+          error: "internal_error",
+          message: "Lookup failed",
+        });
+      }
+      return;
+    }
+
     if (path !== "/health" && path !== "/metrics" && path !== "/") {
       jsonResponse(res, 404, { error: "not found" });
       return;
@@ -1026,6 +1107,9 @@ function startBotHealthServer(options) {
     if (internalToken && outboundEnabled) {
       console.log(
         `[health] Outbound send endpoints http://${host}:${port}${INTERNAL_SEND_PATH}, http://${host}:${port}${INTERNAL_SEND_DOCUMENT_DM_PATH} and http://${host}:${port}${INTERNAL_SEND_TEXT_PATH}`
+      );
+      console.log(
+        `[health] Send-text lookup endpoint http://${host}:${port}${INTERNAL_SEND_TEXT_LOOKUP_PREFIX}:requestId`
       );
       console.log(
         `[health] Issue reminder endpoint http://${host}:${port}${INTERNAL_ISSUE_REMINDER_PATH}`
@@ -1058,6 +1142,7 @@ module.exports = {
   INTERNAL_SEND_DOCUMENT_DM_PATH,
   INTERNAL_SEND_TEXT_DM_PATH,
   INTERNAL_SEND_TEXT_PATH,
+  INTERNAL_SEND_TEXT_LOOKUP_PREFIX,
   INTERNAL_REORGANIZE_DELIVERY_PATH,
   INTERNAL_DRAFT_ISSUE_PATH,
   INTERNAL_POLISH_ISSUE_REPORT_PATH,

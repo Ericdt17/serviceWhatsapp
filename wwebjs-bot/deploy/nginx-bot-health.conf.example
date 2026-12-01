@@ -43,6 +43,8 @@ server {
         proxy_read_timeout 60s;
     }
 
+    # Prefix match: this also proxies the LIV-221 lookup route
+    # GET /internal/send-text/by-request/<request_id> (no extra location needed).
     location /internal/send-text {
         proxy_pass http://127.0.0.1:3099/internal/send-text;
         proxy_http_version 1.1;
