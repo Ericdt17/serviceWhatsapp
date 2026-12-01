@@ -1,5 +1,10 @@
 # Deploy core WhatsApp bot — staging
 
+> **Read [ENVIRONMENTS.md](./ENVIRONMENTS.md) first.** This guide describes the first setup, when the
+> only bot was pointed at the staging backend. On 2026-12-01 the bot running in
+> `/opt/livsight-whatsapp-core` was observed pointing at the **production** backend. The staging bot
+> now has its own folder, process, port and session: see ENVIRONMENTS.md for both.
+
 Two VPSes:
 
 | VPS | Role |

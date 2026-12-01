@@ -1,0 +1,72 @@
+# LivSight WhatsApp bot — STAGING environment
+#
+# Copy to `.env` in /opt/livsight-whatsapp-staging/wwebjs-bot and fill every <...>.
+# Never commit the real file. Run `bash scripts/check-staging-env.sh .env` before starting:
+# it refuses a file that could touch production.
+#
+# Everything marked "DIFFERENT FROM PRODUCTION" must never be copied from the production .env.
+
+NODE_ENV=production
+USE_CORE_API=true
+SKIP_MIGRATIONS=true
+
+# ---------------------------
+# Backend (STAGING only)
+# ---------------------------
+# DIFFERENT FROM PRODUCTION. On the shared server the staging gateway is also reachable locally
+# (http://127.0.0.1:5000); the public URL below works the same way.
+CORE_API_BASE_URL=https://staging-gateway.livsight.com
+CORE_BOT_USERNAME=whatsapp-bot
+# The password of the bot account on the STAGING backend.
+CORE_BOT_PASSWORD=<staging bot password>
+
+CORE_DEPARTURE_CITY=Douala
+CORE_DEPARTURE_REGION=Littoral
+CORE_DEPARTURE_STREET=Bonapriso Shop
+CORE_DESTINATION_CITY=Douala
+CORE_DESTINATION_REGION=Littoral
+CORE_DESTINATION_STREET=N/A
+
+# ---------------------------
+# WhatsApp session
+# ---------------------------
+# DIFFERENT FROM PRODUCTION. The production bot's session is called `livsight-bot-staging`
+# (a misleading name: do not reuse it and never rename it, the production bot would be logged out).
+# Use a dedicated test number and only test groups.
+CLIENT_ID=livsight-bot-core-staging
+
+# ---------------------------
+# Health and internal send (backend -> bot)
+# ---------------------------
+# DIFFERENT FROM PRODUCTION (3099 is taken by the production bot).
+BOT_HEALTH_PORT=3100
+BOT_HEALTH_BIND=127.0.0.1
+BOT_OUTBOUND_ENABLED=true
+# Generate with: openssl rand -hex 32
+# The staging backend needs the same value in WHATSAPP_BOT_INTERNAL_TOKEN, and
+# WHATSAPP_BOT_BASE_URL=http://127.0.0.1:3100 (or whatever address reaches this bot).
+BOT_INTERNAL_TOKEN=<random secret, at least 24 characters>
+
+# ---------------------------
+# Behaviour
+# ---------------------------
+SCHEDULING_ENFORCE_DELIVERY_DAY=false
+SEND_CONFIRMATIONS=false
+FORMAT_REMINDER_ENABLED=true
+REPORT_ENABLED=false
+
+# ---------------------------
+# Alerts and AI
+# ---------------------------
+# DIFFERENT FROM PRODUCTION: a Discord channel of its own, so staging noise never hides a real alert.
+BOT_ALERT_WEBHOOK_URL=<staging Discord webhook>
+BOT_ALERT_RECONNECT_ENABLED=true
+AI_DELIVERY_FALLBACK_ENABLED=true
+# A separate key with a spending limit is better than sharing the production key.
+OPENAI_API_KEY=<openai key>
+
+# ---------------------------
+# WhatsApp reconnect
+# ---------------------------
+BOT_EXIT_ON_FATAL_DISCONNECT=false
+BOT_EXIT_ON_FATAL_DELAY_MS=8000

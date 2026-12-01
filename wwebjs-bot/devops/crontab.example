@@ -8,3 +8,8 @@
 
 # WhatsApp LocalAuth session backup (nightly)
 0 3 * * * cd /opt/livsight-whatsapp-core/wwebjs-bot && bash scripts/backup-wa-session.sh >> logs/wa-backup.log 2>&1
+
+# --- STAGING bot (/opt/livsight-whatsapp-staging, PM2 whatsapp-bot-staging, port 3100) ---
+# Same jobs as above with the staging values. See wwebjs-bot/docs/ENVIRONMENTS.md.
+*/5 * * * * cd /opt/livsight-whatsapp-staging/wwebjs-bot && PM2_APP_NAME=whatsapp-bot-staging BOT_HEALTH_LOCAL_URL=http://127.0.0.1:3100/health bash devops/watchdog-bot-health.sh >> logs/watchdog.log 2>&1
+0 3 * * * cd /opt/livsight-whatsapp-staging/wwebjs-bot && bash scripts/backup-wa-session.sh >> logs/wa-backup.log 2>&1
