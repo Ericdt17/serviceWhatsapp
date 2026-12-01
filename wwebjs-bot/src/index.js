@@ -8,6 +8,7 @@ const { generateDailyReport } = require("./lib/daily-report");
 const botAlerts = require("./lib/botAlerts");
 const { startBotHealthServer } = require("./lib/botHealthServer");
 const { installSendLock } = require("./lib/waSendLock");
+const { getDefaultLedger } = require("./lib/sendTextLedger");
 const {
   reorganizeDeliveryMessageWithAI,
 } = require("./lib/deliveryMessageReorganize");
@@ -272,6 +273,17 @@ async function fetchHealthStatus() {
   });
 }
 
+// LIV-221: durable ledger of queue sends (request_id). Loaded at startup.
+const sendTextLedger = getDefaultLedger();
+if (!sendTextLedger.isAvailable()) {
+  botAlerts.notifyProcessError(
+    "send-ledger",
+    new Error(
+      "Send ledger file is unreadable; queue sends are refused until it is repaired"
+    )
+  );
+}
+
 const healthServerHandle = startBotHealthServer({
   getStatus: fetchHealthStatus,
   internalToken: process.env.BOT_INTERNAL_TOKEN || null,
@@ -283,6 +295,7 @@ const healthServerHandle = startBotHealthServer({
     sendDocumentDmToWhatsapp(client, payload),
   sendTextDm: async (payload) => sendTextDmToWhatsapp(client, payload),
   sendText: async (payload) => sendTextToWhatsapp(client, payload),
+  sendTextLedger,
   sendIssueReminder: async (payload) =>
     sendIssueReminderToWhatsapp(client, payload),
   reorganizeDeliveryMessage: (text) =>

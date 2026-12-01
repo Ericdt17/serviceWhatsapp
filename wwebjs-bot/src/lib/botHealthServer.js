@@ -6,6 +6,7 @@ const {
   validateSendDocumentBody,
   validateSendTextBody,
   verifyInternalToken,
+  isAmbiguousSendError,
 } = require("./botOutboundDocument");
 const { validateSendDocumentDmBody } = require("./botOutboundDocumentDm");
 const { validateSendTextDmBody } = require("./botOutboundTextDm");
@@ -148,6 +149,7 @@ function assertInternalToken(req, res, internalToken) {
  *   sendDocumentDm?: (payload: { chatId: string, filename: string, pdfBase64: string, caption: string }) => Promise<string|null>,
  *   sendTextDm?: (payload: { chatId: string, message: string }) => Promise<string|null>,
  *   sendText?: (payload: { groupId: string, message: string, dryRun: boolean }) => Promise<string|null>,
+ *   sendTextLedger?: ReturnType<typeof import('./sendTextLedger').createSendTextLedger>,
  *   sendIssueReminder?: (payload: object) => Promise<string|null>,
  *   reorganizeDeliveryMessage?: (text: string) => Promise<{ ok: boolean, reorganized_text?: string, error?: string, message?: string }>,
  *   draftIssueFromNotes?: (text: string) => Promise<{ ok: boolean, title?: string, description?: string, error?: string, message?: string }>,
@@ -172,6 +174,7 @@ function startBotHealthServer(options) {
     sendDocumentDm,
     sendTextDm,
     sendText,
+    sendTextLedger = null,
     sendIssueReminder,
     reorganizeDeliveryMessage,
     draftIssueFromNotes,
@@ -407,6 +410,95 @@ function startBotHealthServer(options) {
     }
   }
 
+  /**
+   * Queue send (LIV-221): request_id present. Records "started" in the ledger
+   * before sending, the outcome after, and never retries — the backend owns
+   * retry and backoff. Error bodies carry fixed messages, never err.message.
+   */
+  async function handleQueueSendText(res, data) {
+    const { groupId, requestId } = data;
+
+    let decision;
+    try {
+      if (!sendTextLedger) {
+        throw new Error("no send ledger wired");
+      }
+      // Synchronous check + "started" write, before waiting on the send lock.
+      decision = sendTextLedger.begin(requestId, { groupId });
+    } catch (err) {
+      console.error(
+        `[health] send-text ledger unavailable requestId=${requestId}: ${err.message}`
+      );
+      jsonResponse(res, 503, {
+        success: false,
+        error: "ledger_unavailable",
+        message: "Send ledger is unavailable; nothing was sent",
+        request_id: requestId,
+      });
+      return;
+    }
+
+    if (decision.action === "replay") {
+      jsonResponse(res, 200, {
+        success: true,
+        sent: true,
+        whatsapp_group_id: groupId,
+        message_id: decision.messageId ?? null,
+        request_id: requestId,
+        replayed: true,
+      });
+      return;
+    }
+
+    if (decision.action === "in_progress") {
+      jsonResponse(res, 409, {
+        success: false,
+        error: "send_started",
+        message:
+          "This request_id was already started; its outcome is not recorded",
+        request_id: requestId,
+      });
+      return;
+    }
+
+    try {
+      const messageId = await sendText(data);
+      sendTextLedger.markSent(requestId, messageId ?? null);
+      jsonResponse(res, 200, {
+        success: true,
+        sent: true,
+        whatsapp_group_id: groupId,
+        message_id: messageId ?? null,
+        request_id: requestId,
+        replayed: false,
+      });
+    } catch (err) {
+      if (isAmbiguousSendError(err)) {
+        // The page may still complete the send: leave the row "started".
+        console.log(
+          `[health] send-text unconfirmed requestId=${requestId} group=${groupId}: ${err.message}`
+        );
+        jsonResponse(res, 504, {
+          success: false,
+          error: "send_unconfirmed",
+          message: "The send did not confirm; it may or may not have been sent",
+          request_id: requestId,
+        });
+        return;
+      }
+      sendTextLedger.markFailed(requestId, "send_failed");
+      console.log(
+        `[health] send-text failed requestId=${requestId} group=${groupId}: ${err.message}`
+      );
+      jsonResponse(res, 502, {
+        success: false,
+        error: "send_failed",
+        message: "Failed to send text via WhatsApp",
+        request_id: requestId,
+      });
+    }
+  }
+
   async function handleSendText(req, res) {
     if (
       !assertOutboundAllowed(req, res, {
@@ -455,9 +547,9 @@ function startBotHealthServer(options) {
       return;
     }
 
-    const { groupId, message, dryRun } = validation.data;
+    const { groupId, message, dryRun, requestId } = validation.data;
     console.log(
-      `[health] send-text group=${groupId} messageLength=${message.length} dryRun=${dryRun}`
+      `[health] send-text group=${groupId} messageLength=${message.length} dryRun=${dryRun}${requestId ? ` requestId=${requestId}` : ""}`
     );
 
     if (dryRun) {
@@ -468,6 +560,11 @@ function startBotHealthServer(options) {
         message_id: null,
         dry_run: true,
       });
+      return;
+    }
+
+    if (requestId) {
+      await handleQueueSendText(res, validation.data);
       return;
     }
 

@@ -9,7 +9,7 @@ or a retry. The lock is not a second queue. Durability of the queue stays in the
 **Branch:** `edjou/liv-221-whatsapp-bot-implement-reliable-queued-message`  
 **Base for PRs:** `main`  
 **Last updated:** 2026-12-01  
-**Current phase:** 1 Done · Phase 2 next
+**Current phase:** 2 Done · Phase 3 next
 
 ---
 
@@ -165,7 +165,7 @@ Do not reopen them without asking.
 |---|---|---|---|---|
 | 0 | Preconditions and Linear gate | Done | Cursor, Claude Code | 2026-12-01 |
 | 1 | Send lock and minimum spacing | Done | Claude Code | 2026-12-01 |
-| 2 | Request id, durable ledger, result classes | Not started | | |
+| 2 | Request id, durable ledger, result classes | Done | Claude Code | 2026-12-01 |
 | 3 | Lookup by request id | Not started | | |
 | 4 | Health, allowlist, token, sanitized errors | Not started | | |
 | 5 | Contract, limits, regression | Not started | | |
@@ -261,7 +261,7 @@ Refs LIV-221
 
 ## Phase 2 — Request id, durable ledger, result classes
 
-**Status:** Not started  
+**Status:** Done  
 **Goal:** A queue send records `started` before `sendMessage`, returns a class the backend already understands, and a replay of a sent id does not send again. The same id survives a process restart.
 
 ### Scope (TDD)
@@ -302,7 +302,15 @@ Refs LIV-221
 
 ### Exit notes
 
-- (fill when Done)
+- Done 2026-12-01. `src/lib/sendTextLedger.js`: `createSendTextLedger`, `getDefaultLedger`, `ledgerConfig`, `LedgerUnavailableError`. `begin()` is the synchronous check + `started` write; `markSent` / `markFailed` record the outcome and never throw.
+- `request_id` is optional in `validateSendTextBody`: 1 to 128 characters of letters, digits, `.`, `_`, `:`, `-` (URL-safe for the Phase 3 lookup path; a UUID passes).
+- `POST /internal/send-text` with `request_id`: 200 (`replayed: false` / `true`), 409 `send_started`, 502 `send_failed`, 504 `send_unconfirmed`, 503 `ledger_unavailable`, 503 `bot_not_ready`. The legacy body is unchanged and never touches the ledger.
+- `isAmbiguousSendError` (in `botOutboundDocument.js`) matches Puppeteer error names and phrases (timed out, target/session closed, protocol error, context destroyed, frame detached). Anything else is `send_failed`. Confirm against real bot errors in Phase 6.
+- Unparsable ledger file: left in place untouched (not renamed, so a restart cannot start empty); the ledger is unavailable until an operator repairs or removes it. `index.js` sends a webhook alert at startup in that case.
+- Request-id responses use fixed messages. The legacy path still echoes `err.message` until Phase 4.
+- The wiring in `index.js` is not unit-tested; first exercised in Phase 6.
+- Verification: the scoped Jest files pass; full `npm test` 764 passed, 23 skipped, 0 failed.
+- Linear: requirements "request_id", "Durable send ledger" and "No retries inside the bot" ticked. "Classify results" stays open until Phase 3.
 
 ---
 
@@ -507,11 +515,11 @@ re-fetch Linear → propose flips → human OK → update Linear (not only this 
 ## Acceptance criteria checklist (local mirror)
 
 - [x] Sends through the lock never overlap and respect `WA_SEND_MIN_INTERVAL_MS` (unit; live check in Phase 6)
-- [ ] Same `request_id` returns one message id and does not send twice, including after reload
+- [x] Same `request_id` returns one message id and does not send twice, including after reload (unit; live check in Phase 6)
 - [ ] Lookup after a kill between send and record is `started`
 - [ ] Not ready is 503 and writes no `started` row
 - [ ] Allowlist refuses an unlisted group
 - [ ] Legacy send-text, send-document, and issue reminders still pass
 - [ ] Contract doc states local-accept success, the pin, and rollback
-- [ ] A `started` row is never evicted and a failed ledger write never sends
+- [x] A `started` row is never evicted and a failed ledger write never sends
 - [ ] Staging evidence recorded on test groups only

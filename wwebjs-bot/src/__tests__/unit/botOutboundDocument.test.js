@@ -6,7 +6,9 @@ const {
   verifyInternalToken,
   sendDocumentToWhatsapp,
   sendTextToWhatsapp,
+  isAmbiguousSendError,
   MAX_TEXT_MESSAGE_LENGTH,
+  MAX_REQUEST_ID_LENGTH,
 } = require("../../lib/botOutboundDocument");
 
 describe("botOutboundDocument", () => {
@@ -188,6 +190,75 @@ describe("botOutboundDocument", () => {
         { groupId: "120363123456789012@g.us", message: "Hi" }
       );
       expect(messageId).toBeNull();
+    });
+  });
+
+  describe("validateSendTextBody request_id", () => {
+    const base = {
+      whatsapp_group_id: "120363123456789012@g.us",
+      message: "Annonce LivSight",
+    };
+
+    it("leaves requestId null when request_id is absent or null", () => {
+      expect(validateSendTextBody(base).data.requestId).toBeNull();
+      expect(
+        validateSendTextBody({ ...base, request_id: null }).data.requestId
+      ).toBeNull();
+    });
+
+    it("accepts a uuid request_id", () => {
+      const result = validateSendTextBody({
+        ...base,
+        request_id: "3f2b8c1e-9d4a-4b7e-8f21-0a1b2c3d4e5f",
+      });
+      expect(result.ok).toBe(true);
+      expect(result.data.requestId).toBe("3f2b8c1e-9d4a-4b7e-8f21-0a1b2c3d4e5f");
+    });
+
+    it("rejects an empty, non-string, too long or unsafe request_id", () => {
+      const bad = [
+        "",
+        "   ",
+        12345,
+        {},
+        "a".repeat(MAX_REQUEST_ID_LENGTH + 1),
+        "has space",
+        "a/b",
+        "../etc",
+      ];
+      for (const request_id of bad) {
+        const result = validateSendTextBody({ ...base, request_id });
+        expect(result.ok).toBe(false);
+        expect(result.errors.join(" ")).toMatch(/request_id/);
+      }
+    });
+  });
+
+  describe("isAmbiguousSendError", () => {
+    it("treats puppeteer timeouts and lost-page errors as ambiguous", () => {
+      const timeout = new Error("Runtime.callFunctionOn timed out.");
+      timeout.name = "ProtocolError";
+      const named = new Error("waiting failed");
+      named.name = "TimeoutError";
+      const ambiguous = [
+        timeout,
+        named,
+        new Error("Protocol error (Runtime.callFunctionOn): Target closed."),
+        new Error("Protocol error (Runtime.callFunctionOn): Session closed. Most likely the page has been closed."),
+        new Error("Execution context was destroyed, most likely because of a navigation."),
+        new Error("Navigating frame was detached"),
+        new Error("Timeout exceeded while waiting"),
+      ];
+      for (const err of ambiguous) {
+        expect(isAmbiguousSendError(err)).toBe(true);
+      }
+    });
+
+    it("treats ordinary send errors as not ambiguous", () => {
+      expect(isAmbiguousSendError(new Error("Evaluation failed: r"))).toBe(false);
+      expect(isAmbiguousSendError(new Error("wid error: invalid wid"))).toBe(false);
+      expect(isAmbiguousSendError(null)).toBe(false);
+      expect(isAmbiguousSendError(undefined)).toBe(false);
     });
   });
 });

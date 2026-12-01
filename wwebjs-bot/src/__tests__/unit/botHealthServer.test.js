@@ -6,6 +6,10 @@ const os = require("os");
 const path = require("path");
 const { startBotHealthServer } = require("../../lib/botHealthServer");
 const issueReminderIdempotency = require("../../lib/issueReminderIdempotency");
+const {
+  createSendTextLedger,
+  LedgerUnavailableError,
+} = require("../../lib/sendTextLedger");
 
 describe("botHealthServer", () => {
   let serverInfo;
@@ -723,6 +727,349 @@ describe("botHealthServer", () => {
       );
       expect(retry.status).toBe(200);
       expect(retry.body.message_id).toBe("msg-ok");
+    });
+  });
+
+  describe("POST /internal/send-text with request_id", () => {
+    const GROUP = "120363123456789012@g.us";
+    const TOKEN = { "X-Bot-Internal-Token": "test-secret" };
+    let dir;
+    let ledgerFile;
+    let nextPort = 37700;
+
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "send-text-http-"));
+      ledgerFile = path.join(dir, "ledger.json");
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    async function start(options) {
+      nextPort += 1;
+      process.env.BOT_HEALTH_PORT = String(nextPort);
+      process.env.BOT_HEALTH_BIND = "127.0.0.1";
+      serverInfo = startBotHealthServer({
+        getStatus: async () => ({ ready: true, clientReady: true }),
+        internalToken: "test-secret",
+        outboundEnabled: true,
+        ...options,
+      });
+      await new Promise((resolve) =>
+        serverInfo.server.once("listening", resolve)
+      );
+      return serverInfo.port;
+    }
+
+    function stop() {
+      return new Promise((resolve) => {
+        serverInfo.server.close(() => {
+          serverInfo = null;
+          resolve();
+        });
+      });
+    }
+
+    function send(port, body) {
+      return post(
+        "/internal/send-text",
+        port,
+        { whatsapp_group_id: GROUP, message: "Colis livré", ...body },
+        TOKEN
+      );
+    }
+
+    it("sends once, returns the message id and records sent", async () => {
+      const sendText = jest.fn().mockResolvedValue("true_120363@g.us_ABC");
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      const port = await start({ sendText, sendTextLedger: ledger });
+
+      const res = await send(port, { request_id: "req-1" });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        success: true,
+        sent: true,
+        whatsapp_group_id: GROUP,
+        message_id: "true_120363@g.us_ABC",
+        request_id: "req-1",
+        replayed: false,
+      });
+      expect(sendText).toHaveBeenCalledTimes(1);
+      expect(ledger.get("req-1")).toEqual({
+        status: "sent",
+        messageId: "true_120363@g.us_ABC",
+        error: null,
+      });
+    });
+
+    it("records started before sendText is called", async () => {
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      let statusDuringSend = null;
+      const sendText = jest.fn(async () => {
+        statusDuringSend = JSON.parse(fs.readFileSync(ledgerFile, "utf8"))
+          .entries["req-1"].status;
+        return "id-1";
+      });
+      const port = await start({ sendText, sendTextLedger: ledger });
+
+      await send(port, { request_id: "req-1" });
+
+      expect(statusDuringSend).toBe("started");
+    });
+
+    it("replays a sent id: one sendMessage, same message id both times", async () => {
+      const sendText = jest.fn().mockResolvedValue("true_120363@g.us_ABC");
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      const port = await start({ sendText, sendTextLedger: ledger });
+
+      const first = await send(port, { request_id: "req-1" });
+      const second = await send(port, { request_id: "req-1" });
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(second.body.message_id).toBe(first.body.message_id);
+      expect(second.body.replayed).toBe(true);
+      expect(sendText).toHaveBeenCalledTimes(1);
+    });
+
+    it("still replays the same id after a restart with a new ledger instance", async () => {
+      const sendText = jest.fn().mockResolvedValue("true_120363@g.us_ABC");
+      let port = await start({
+        sendText,
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+      await send(port, { request_id: "req-1" });
+      await stop();
+
+      const sendTextAfterRestart = jest.fn().mockResolvedValue("other-id");
+      port = await start({
+        sendText: sendTextAfterRestart,
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+      const res = await send(port, { request_id: "req-1" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.message_id).toBe("true_120363@g.us_ABC");
+      expect(res.body.replayed).toBe(true);
+      expect(sendTextAfterRestart).not.toHaveBeenCalled();
+    });
+
+    it("returns 409 send_started for an id left started, and does not send", async () => {
+      const crashed = createSendTextLedger({ filePath: ledgerFile });
+      crashed.begin("req-1"); // process died before sent was written
+
+      const sendText = jest.fn().mockResolvedValue("id-1");
+      const port = await start({
+        sendText,
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+      const res = await send(port, { request_id: "req-1" });
+
+      expect(res.status).toBe(409);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error).toBe("send_started");
+      expect(res.body.request_id).toBe("req-1");
+      expect(sendText).not.toHaveBeenCalled();
+    });
+
+    it("sends once for two concurrent POSTs with the same id; the second gets 409", async () => {
+      let release;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      const sendText = jest.fn(async () => {
+        await gate;
+        return "id-1";
+      });
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      const port = await start({ sendText, sendTextLedger: ledger });
+
+      const firstPending = send(port, { request_id: "req-1" });
+      // Wait until the first request is inside sendText.
+      while (sendText.mock.calls.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const second = await send(port, { request_id: "req-1" });
+      release();
+      const first = await firstPending;
+
+      expect(second.status).toBe(409);
+      expect(second.body.error).toBe("send_started");
+      expect(first.status).toBe(200);
+      expect(sendText).toHaveBeenCalledTimes(1);
+    });
+
+    it("records failed on an ordinary send error and lets the backend retry the same id", async () => {
+      const sendText = jest
+        .fn()
+        .mockRejectedValueOnce(new Error("Evaluation failed: secret 237690000000"))
+        .mockResolvedValue("id-2");
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      const port = await start({ sendText, sendTextLedger: ledger });
+      jest.spyOn(console, "log").mockImplementation(() => {});
+
+      const failed = await send(port, { request_id: "req-1" });
+
+      expect(failed.status).toBe(502);
+      expect(failed.body.error).toBe("send_failed");
+      expect(failed.body.request_id).toBe("req-1");
+      expect(JSON.stringify(failed.body)).not.toContain("237690000000");
+      expect(ledger.get("req-1")).toEqual({
+        status: "failed",
+        messageId: null,
+        error: "send_failed",
+      });
+
+      const retried = await send(port, { request_id: "req-1" });
+
+      expect(retried.status).toBe(200);
+      expect(retried.body.message_id).toBe("id-2");
+      expect(retried.body.replayed).toBe(false);
+      expect(sendText).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not retry inside the handler when a send fails", async () => {
+      const sendText = jest.fn().mockRejectedValue(new Error("boom"));
+      const port = await start({
+        sendText,
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+      jest.spyOn(console, "log").mockImplementation(() => {});
+
+      await send(port, { request_id: "req-1" });
+
+      expect(sendText).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the row started and returns 504 send_unconfirmed on a timeout-type error", async () => {
+      const timeout = new Error("Runtime.callFunctionOn timed out. secret-detail");
+      timeout.name = "ProtocolError";
+      const sendText = jest.fn().mockRejectedValue(timeout);
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      const port = await start({ sendText, sendTextLedger: ledger });
+      jest.spyOn(console, "log").mockImplementation(() => {});
+
+      const res = await send(port, { request_id: "req-1" });
+
+      expect(res.status).toBe(504);
+      expect(res.body.error).toBe("send_unconfirmed");
+      expect(res.body.request_id).toBe("req-1");
+      expect(JSON.stringify(res.body)).not.toContain("secret-detail");
+      expect(ledger.get("req-1").status).toBe("started");
+
+      const again = await send(port, { request_id: "req-1" });
+      expect(again.status).toBe(409);
+      expect(sendText).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns 503 bot_not_ready and writes nothing when the bot is not ready", async () => {
+      const sendText = jest.fn();
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      const port = await start({
+        getStatus: async () => ({ ready: false, clientReady: false }),
+        sendText,
+        sendTextLedger: ledger,
+      });
+
+      const res = await send(port, { request_id: "req-1" });
+
+      expect(res.status).toBe(503);
+      expect(res.body.error).toBe("bot_not_ready");
+      expect(ledger.get("req-1")).toBeNull();
+      expect(fs.existsSync(ledgerFile)).toBe(false);
+      expect(sendText).not.toHaveBeenCalled();
+    });
+
+    it("dry_run with a request_id returns 200 and writes nothing", async () => {
+      const sendText = jest.fn();
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      const port = await start({ sendText, sendTextLedger: ledger });
+
+      const res = await send(port, { request_id: "req-1", dry_run: true });
+
+      expect(res.status).toBe(200);
+      expect(res.body.dry_run).toBe(true);
+      expect(ledger.get("req-1")).toBeNull();
+      expect(sendText).not.toHaveBeenCalled();
+    });
+
+    it("keeps the legacy body working and does not touch the ledger", async () => {
+      const sendText = jest.fn().mockResolvedValue("true_120363@g.us_ABC");
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      const begin = jest.spyOn(ledger, "begin");
+      const port = await start({ sendText, sendTextLedger: ledger });
+
+      const res = await send(port, {});
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        success: true,
+        sent: true,
+        whatsapp_group_id: GROUP,
+        message_id: "true_120363@g.us_ABC",
+      });
+      expect(begin).not.toHaveBeenCalled();
+      expect(fs.existsSync(ledgerFile)).toBe(false);
+    });
+
+    it("returns 400 validation_error for an invalid request_id and does not send", async () => {
+      const sendText = jest.fn();
+      const port = await start({
+        sendText,
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+
+      const res = await send(port, { request_id: "bad id/../x" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe("validation_error");
+      expect(sendText).not.toHaveBeenCalled();
+    });
+
+    it("returns 503 ledger_unavailable and does not send when the ledger file is unparsable", async () => {
+      fs.writeFileSync(ledgerFile, "{ not json", "utf8");
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      const sendText = jest.fn();
+      const port = await start({
+        sendText,
+        sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+      });
+
+      const res = await send(port, { request_id: "req-1" });
+
+      expect(res.status).toBe(503);
+      expect(res.body.error).toBe("ledger_unavailable");
+      expect(sendText).not.toHaveBeenCalled();
+    });
+
+    it("returns 503 ledger_unavailable and does not send when the started write fails", async () => {
+      const sendText = jest.fn();
+      const ledger = createSendTextLedger({ filePath: ledgerFile });
+      jest.spyOn(ledger, "begin").mockImplementation(() => {
+        throw new LedgerUnavailableError("disk full");
+      });
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      const port = await start({ sendText, sendTextLedger: ledger });
+
+      const res = await send(port, { request_id: "req-1" });
+
+      expect(res.status).toBe(503);
+      expect(res.body.error).toBe("ledger_unavailable");
+      expect(sendText).not.toHaveBeenCalled();
+    });
+
+    it("returns 503 ledger_unavailable when no ledger is wired", async () => {
+      const sendText = jest.fn();
+      const port = await start({ sendText });
+
+      const res = await send(port, { request_id: "req-1" });
+
+      expect(res.status).toBe(503);
+      expect(res.body.error).toBe("ledger_unavailable");
+      expect(sendText).not.toHaveBeenCalled();
     });
   });
 });
