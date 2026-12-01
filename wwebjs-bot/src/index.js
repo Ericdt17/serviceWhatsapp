@@ -8,6 +8,7 @@ const { generateDailyReport } = require("./lib/daily-report");
 const botAlerts = require("./lib/botAlerts");
 const { startBotHealthServer } = require("./lib/botHealthServer");
 const { installSendLock } = require("./lib/waSendLock");
+const { installMediaSendPatch } = require("./lib/waMediaSendPatch");
 const { getDefaultLedger } = require("./lib/sendTextLedger");
 const {
   reorganizeDeliveryMessageWithAI,
@@ -133,6 +134,9 @@ const client = new Client({
 
 // LIV-221: every client.sendMessage (and so msg.reply / chat.sendMessage) goes
 // through one in-process lock with a minimum gap between sends.
+// Media sends need a runtime fix on the pinned library (see waMediaSendPatch).
+// Installed first so the send lock below wraps it.
+installMediaSendPatch(client);
 installSendLock(client);
 
 // Kill the Chrome subprocess on any process exit (process.exit from watchdog,
