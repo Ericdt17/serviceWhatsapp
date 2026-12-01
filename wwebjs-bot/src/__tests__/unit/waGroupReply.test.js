@@ -215,4 +215,50 @@ describe("replyInWhatsappGroup", () => {
     });
     expect(getSendLockDepth()).toBe(0);
   });
+
+  describe("with a group allowlist", () => {
+    const prevAllow = process.env.WA_SEND_GROUP_ALLOWLIST;
+
+    afterEach(() => {
+      if (prevAllow === undefined) delete process.env.WA_SEND_GROUP_ALLOWLIST;
+      else process.env.WA_SEND_GROUP_ALLOWLIST = prevAllow;
+      jest.restoreAllMocks();
+    });
+
+    it("skips every send path for an unlisted group and logs it", async () => {
+      process.env.WA_SEND_GROUP_ALLOWLIST = "111@g.us";
+      const log = jest.spyOn(console, "log").mockImplementation(() => {});
+      const evaluate = jest.fn();
+      const sendMessage = jest.fn();
+      const msg = { id: { _serialized: "m1", id: "m1" }, reply: jest.fn() };
+
+      await expect(
+        replyInWhatsappGroup({
+          client: { sendMessage, pupPage: { evaluate, isClosed: () => false } },
+          whatsappGroupId: "999@g.us",
+          msg,
+          text: "hello",
+        })
+      ).resolves.toBeUndefined();
+
+      expect(evaluate).not.toHaveBeenCalled();
+      expect(msg.reply).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(log.mock.calls.flat().join(" ")).toMatch(/allowlist/i);
+    });
+
+    it("still sends to a listed group", async () => {
+      process.env.WA_SEND_GROUP_ALLOWLIST = "120363@g.us";
+      const evaluate = jest.fn().mockResolvedValue({ ok: true, quoted: true });
+
+      await replyInWhatsappGroup({
+        client: { pupPage: { evaluate, isClosed: () => false } },
+        whatsappGroupId: "120363@g.us",
+        msg: { id: { _serialized: "m1", id: "m1" } },
+        text: "hello",
+      });
+
+      expect(evaluate).toHaveBeenCalledTimes(1);
+    });
+  });
 });

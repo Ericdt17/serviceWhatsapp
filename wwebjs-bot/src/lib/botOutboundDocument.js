@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("crypto");
 const { MessageMedia } = require("whatsapp-web.js");
 
 const WHATSAPP_GROUP_SUFFIX = /@g\.us$/;
@@ -64,10 +65,30 @@ function verifyInternalToken(headerValue, expectedToken) {
   if (!provided) {
     return { ok: false, reason: "missing" };
   }
-  if (provided !== expectedToken) {
+  // Timing-safe: compare fixed-length sha256 digests, so neither the length
+  // nor the first differing character of the token leaks through timing.
+  const providedDigest = crypto.createHash("sha256").update(provided).digest();
+  const expectedDigest = crypto
+    .createHash("sha256")
+    .update(String(expectedToken))
+    .digest();
+  if (!crypto.timingSafeEqual(providedDigest, expectedDigest)) {
     return { ok: false, reason: "invalid" };
   }
   return { ok: true };
+}
+
+/**
+ * Message safe to return to the backend for a failed send. Never err.message:
+ * raw errors can carry phone numbers or internals and are logged on the bot.
+ * @param {unknown} err
+ * @param {string} fallback fixed message for this endpoint
+ */
+function publicSendFailureMessage(err, fallback) {
+  if (err && err.code === "not_on_whatsapp") {
+    return "Phone number is not registered on WhatsApp";
+  }
+  return fallback;
 }
 
 async function sendDocumentToWhatsapp(client, payload) {
@@ -177,6 +198,7 @@ module.exports = {
   MAX_REQUEST_ID_LENGTH,
   isAmbiguousSendError,
   isValidRequestId,
+  publicSendFailureMessage,
   normalizeWhatsappGroupId,
   validateSendDocumentBody,
   validateSendTextBody,

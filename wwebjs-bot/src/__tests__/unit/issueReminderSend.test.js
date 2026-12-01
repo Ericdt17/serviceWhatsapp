@@ -174,4 +174,20 @@ describe("sendIssueReminder", () => {
     ).rejects.toThrow(/not registered/i);
     expect(sendMessage).not.toHaveBeenCalled();
   });
+
+  it("tags the not-registered error with code not_on_whatsapp", async () => {
+    const sendMessage = jest.fn();
+    const getNumberId = jest.fn().mockResolvedValue(null);
+    const payload = validateIssueReminderBody({
+      issueId: 1,
+      type: "created",
+      recipientPhone: "+237693663641",
+      title: "Stock",
+      idempotencyKey: "k-code",
+    }).data;
+
+    await expect(
+      sendIssueReminder({ sendMessage, getNumberId }, payload)
+    ).rejects.toMatchObject({ code: "not_on_whatsapp" });
+  });
 });

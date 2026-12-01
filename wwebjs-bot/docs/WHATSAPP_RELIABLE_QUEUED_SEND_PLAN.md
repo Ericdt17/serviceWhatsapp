@@ -9,7 +9,7 @@ or a retry. The lock is not a second queue. Durability of the queue stays in the
 **Branch:** `edjou/liv-221-whatsapp-bot-implement-reliable-queued-message`  
 **Base for PRs:** `main`  
 **Last updated:** 2026-12-01  
-**Current phase:** 3 Done · Phase 4 next
+**Current phase:** 4 Done · Phase 5 next
 
 ---
 
@@ -167,7 +167,7 @@ Do not reopen them without asking.
 | 1 | Send lock and minimum spacing | Done | Claude Code | 2026-12-01 |
 | 2 | Request id, durable ledger, result classes | Done | Claude Code | 2026-12-01 |
 | 3 | Lookup by request id | Done | Claude Code | 2026-12-01 |
-| 4 | Health, allowlist, token, sanitized errors | Not started | | |
+| 4 | Health, allowlist, token, sanitized errors | Done | Claude Code | 2026-12-01 |
 | 5 | Contract, limits, regression | Not started | | |
 | 6 | Staging acceptance evidence | Not started | | |
 
@@ -360,7 +360,7 @@ Refs LIV-221
 
 ## Phase 4 — Health, allowlist, token, sanitized errors
 
-**Status:** Not started  
+**Status:** Done  
 **Goal:** The backend can pause and resume from `/health`. A non-production allowlist cannot send to a stranger group. Token compare is timing-safe. Error bodies do not leak exception text.
 
 ### Scope (TDD)
@@ -395,7 +395,17 @@ Refs LIV-221
 
 ### Exit notes
 
-- (fill when Done)
+- Done 2026-12-01. `/health` returns `lastReadyAt` (stamped in `botRuntimeState.setClientReady` on the not-ready → ready transition only; kept when ready drops) and `sendLockDepth`.
+- `src/lib/waSendAllowlist.js` reads `WA_SEND_GROUP_ALLOWLIST`. Enforced in the `client.sendMessage` wrapper (typed `GroupNotAllowedError`), in `send-text` and `send-document` (400 `group_not_allowed`, no ledger row), and before the Puppeteer sends in `waGroupReply.js` and `messageHandler.js` (`#link`). DMs are never filtered. A dry run to an unlisted group is also refused with 400.
+- Human decision 2026-12-01: the allowlist stays in the code but is left **unset in every environment** (dev, staging, production behave the same). It only filters outgoing sends; incoming messages are still read and orders still created.
+- `verifyInternalToken` compares sha256 digests with `crypto.timingSafeEqual`.
+- All five send endpoints return a fixed `message` on 502 and 500; the raw error is logged on the bot. One kept case: error code `not_on_whatsapp` returns "Phone number is not registered on WhatsApp" without the number. The backend passes the bot's `message` through to users, so failed-send text becomes generic.
+- One existing assertion changed: the send-text 502 test used to expect the raw error text in the body; it now expects the fixed message. No other existing test was altered.
+- Not sanitized: the four AI endpoints still echo `err.message` on a 500 (out of scope: send endpoints only).
+- One unexplained failure, not reproduced: on the first full run after the change, an existing issue-reminder dry-run test failed and the health suite took 27 s. Nine reruns passed. Watch in CI.
+- If the allowlist is ever set, the format-reminder call site in `deliveryHandler.js` fires a webhook alert when its reply is refused (possible alert noise).
+- Verification: the scoped Jest files pass; full `npm test` 818 passed, 23 skipped, 0 failed.
+- Linear: requirements "Health", "Non-production group allowlist" and "timing-safe token; sanitize errors" ticked.
 
 ---
 
@@ -522,8 +532,8 @@ re-fetch Linear → propose flips → human OK → update Linear (not only this 
 - [x] Sends through the lock never overlap and respect `WA_SEND_MIN_INTERVAL_MS` (unit; live check in Phase 6)
 - [x] Same `request_id` returns one message id and does not send twice, including after reload (unit; live check in Phase 6)
 - [x] Lookup after a kill between send and record is `started` (unit, reloaded file; live check in Phase 6)
-- [ ] Not ready is 503 and writes no `started` row
-- [ ] Allowlist refuses an unlisted group
+- [x] Not ready is 503 and writes no `started` row (unit; live check in Phase 6)
+- [x] Allowlist refuses an unlisted group (unit; one live check in Phase 6, then unset)
 - [ ] Legacy send-text, send-document, and issue reminders still pass
 - [ ] Contract doc states local-accept success, the pin, and rollback
 - [x] A `started` row is never evicted and a failed ledger write never sends

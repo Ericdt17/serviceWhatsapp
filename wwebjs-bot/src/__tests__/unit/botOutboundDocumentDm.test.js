@@ -132,4 +132,12 @@ describe("botOutboundDocumentDm", () => {
       expect(sendMessage).not.toHaveBeenCalled();
     });
   });
+
+  it("tags the not-registered error with code not_on_whatsapp", async () => {
+    const { resolveDocumentDmChatId } = require("../../lib/botOutboundDocumentDm");
+    const client = { getNumberId: jest.fn().mockResolvedValue(null) };
+    await expect(
+      resolveDocumentDmChatId(client, "237690123456@c.us")
+    ).rejects.toMatchObject({ code: "not_on_whatsapp" });
+  });
 });

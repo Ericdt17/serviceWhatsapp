@@ -15,6 +15,7 @@ const { handleDelivery } = require("./deliveryHandler");
 const { handleStaffCommand } = require("./staffCommands");
 const botLogger = require("../lib/botLogger");
 const { withSendLock } = require("../lib/waSendLock");
+const { isGroupSendAllowed } = require("../lib/waSendAllowlist");
 const {
   buildLinkWelcomeMessage,
   resolveStoreUrlsFromEnv,
@@ -431,6 +432,12 @@ async function resolveLinkGroupName(client, whatsappGroupId, fallbackName) {
  * Send the #link welcome reply (group name + ID + onboarding) via 3-method fallback.
  */
 async function sendLinkMessage(client, whatsappGroupId, groupName) {
+  if (!isGroupSendAllowed(whatsappGroupId)) {
+    console.log(
+      `   ⏭️  #link reply skipped: group ${whatsappGroupId} is not on the send allowlist (WA_SEND_GROUP_ALLOWLIST)`
+    );
+    return;
+  }
   const resolvedName = await resolveLinkGroupName(
     client,
     whatsappGroupId,

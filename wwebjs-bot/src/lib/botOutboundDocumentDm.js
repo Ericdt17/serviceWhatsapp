@@ -78,9 +78,11 @@ async function resolveDocumentDmChatId(client, chatIdFallback) {
   if (typeof client.getNumberId === "function") {
     const wid = await client.getNumberId(fallback);
     if (!wid) {
-      throw new Error(
+      const notRegistered = new Error(
         `Phone number is not registered on WhatsApp: ${fallback}`
       );
+      notRegistered.code = "not_on_whatsapp";
+      throw notRegistered;
     }
     if (typeof wid === "string" && wid) {
       return wid;

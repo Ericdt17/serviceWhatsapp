@@ -261,4 +261,75 @@ describe("botOutboundDocument", () => {
       expect(isAmbiguousSendError(undefined)).toBe(false);
     });
   });
+
+  describe("verifyInternalToken timing-safe compare", () => {
+    const crypto = require("crypto");
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it("compares sha256 digests with crypto.timingSafeEqual", () => {
+      const spy = jest.spyOn(crypto, "timingSafeEqual");
+
+      expect(verifyInternalToken("secret", "secret")).toEqual({ ok: true });
+
+      expect(spy).toHaveBeenCalledTimes(1);
+      const [a, b] = spy.mock.calls[0];
+      expect(a).toHaveLength(32);
+      expect(b).toHaveLength(32);
+    });
+
+    it("rejects a token of a different length without throwing", () => {
+      expect(verifyInternalToken("s", "secret")).toEqual({
+        ok: false,
+        reason: "invalid",
+      });
+      expect(verifyInternalToken("secret-and-more", "secret")).toEqual({
+        ok: false,
+        reason: "invalid",
+      });
+    });
+
+    it("rejects a same-length wrong token", () => {
+      expect(verifyInternalToken("secreT", "secret")).toEqual({
+        ok: false,
+        reason: "invalid",
+      });
+    });
+
+    it("returns missing before any compare when the header is absent", () => {
+      const spy = jest.spyOn(crypto, "timingSafeEqual");
+      expect(verifyInternalToken("", "secret")).toEqual({
+        ok: false,
+        reason: "missing",
+      });
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("still trims surrounding whitespace on the header", () => {
+      expect(verifyInternalToken("  secret  ", "secret")).toEqual({ ok: true });
+    });
+  });
+
+  describe("publicSendFailureMessage", () => {
+    const { publicSendFailureMessage } = require("../../lib/botOutboundDocument");
+
+    it("returns the fixed fallback for an ordinary error", () => {
+      expect(
+        publicSendFailureMessage(
+          new Error("Evaluation failed at 237690000000"),
+          "Failed to send text via WhatsApp"
+        )
+      ).toBe("Failed to send text via WhatsApp");
+    });
+
+    it("returns a number-free message for not_on_whatsapp", () => {
+      const err = new Error("Phone number is not registered on WhatsApp: 237690000000@c.us");
+      err.code = "not_on_whatsapp";
+      expect(publicSendFailureMessage(err, "fallback")).toBe(
+        "Phone number is not registered on WhatsApp"
+      );
+    });
+  });
 });

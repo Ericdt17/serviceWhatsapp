@@ -262,4 +262,29 @@ describe("messageHandler onMessage", () => {
     expect(rawSend).toHaveBeenCalledTimes(2);
     expect(getSendLockDepth()).toBe(0);
   });
+
+  it("does not send the #link reply to a group that is off the allowlist", async () => {
+    const prevAllow = process.env.WA_SEND_GROUP_ALLOWLIST;
+    process.env.WA_SEND_GROUP_ALLOWLIST = "111@g.us";
+    try {
+      const { onMessage } = require("../../handlers/messageHandler");
+      const groupId = "120363424985037911@g.us";
+      const msg = groupOrderMsg({ body: "#link", from: groupId });
+      const evaluate = jest.fn().mockResolvedValue(undefined);
+      const client = clientStub({
+        pupPage: { isClosed: () => false, evaluate },
+      });
+
+      await expect(onMessage(msg, client)).resolves.toBeUndefined();
+
+      expect(client.sendMessage).not.toHaveBeenCalled();
+      // No puppeteer send (the 2-argument evaluate) either.
+      expect(
+        evaluate.mock.calls.some((call) => call.length === 3)
+      ).toBe(false);
+    } finally {
+      if (prevAllow === undefined) delete process.env.WA_SEND_GROUP_ALLOWLIST;
+      else process.env.WA_SEND_GROUP_ALLOWLIST = prevAllow;
+    }
+  });
 });

@@ -1,6 +1,7 @@
 "use strict";
 
 const { withSendLock } = require("./waSendLock");
+const { isGroupSendAllowed } = require("./waSendAllowlist");
 
 /**
  * Collect possible WhatsApp Store keys for the message being replied to.
@@ -122,6 +123,12 @@ async function sendQuotedReplyInPage(groupId, content, quoteIds) {
  */
 async function replyInWhatsappGroup({ client, whatsappGroupId, msg, text }) {
   const groupId = String(whatsappGroupId || "").trim();
+  if (groupId && !isGroupSendAllowed(groupId)) {
+    console.log(
+      `   ⏭️  Reply skipped: group ${groupId} is not on the send allowlist (WA_SEND_GROUP_ALLOWLIST)`
+    );
+    return;
+  }
   const quoteIds = quoteIdCandidates(msg, groupId);
   const page = client?.pupPage;
   const pageReady =

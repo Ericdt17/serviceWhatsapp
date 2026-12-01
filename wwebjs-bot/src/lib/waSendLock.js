@@ -13,6 +13,8 @@
  * the outer one forever.
  */
 
+const { assertGroupSendAllowed } = require("./waSendAllowlist");
+
 const DEFAULT_MIN_INTERVAL_MS = 1000;
 const INSTALLED = Symbol.for("livsight.waSendLock.installed");
 
@@ -70,6 +72,8 @@ function getSendLockDepth() {
 /**
  * Route client.sendMessage through the lock. Chat.sendMessage and
  * Message.reply call client.sendMessage, so they are covered too.
+ * A send to a group that is off WA_SEND_GROUP_ALLOWLIST rejects with a
+ * GroupNotAllowedError (code "group_not_allowed") and is never sent.
  * Safe to call more than once: the client is wrapped only the first time.
  *
  * @param {{ sendMessage: Function }} client
@@ -79,6 +83,12 @@ function installSendLock(client) {
   if (client[INSTALLED]) return client;
   const original = client.sendMessage;
   client.sendMessage = function lockedSendMessage(...args) {
+    try {
+      // WA_SEND_GROUP_ALLOWLIST: refuse an unlisted group before queueing.
+      assertGroupSendAllowed(args[0]);
+    } catch (err) {
+      return Promise.reject(err);
+    }
     return withSendLock(() => original.apply(client, args));
   };
   client[INSTALLED] = true;

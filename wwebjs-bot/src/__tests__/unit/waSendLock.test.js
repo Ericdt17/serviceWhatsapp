@@ -204,4 +204,40 @@ describe("waSendLock", () => {
       expect(original).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe("installSendLock with a group allowlist", () => {
+    const prevAllow = process.env.WA_SEND_GROUP_ALLOWLIST;
+
+    beforeEach(() => {
+      process.env.WA_SEND_MIN_INTERVAL_MS = "0";
+      process.env.WA_SEND_GROUP_ALLOWLIST = "111@g.us";
+    });
+
+    afterEach(() => {
+      if (prevAllow === undefined) delete process.env.WA_SEND_GROUP_ALLOWLIST;
+      else process.env.WA_SEND_GROUP_ALLOWLIST = prevAllow;
+    });
+
+    it("rejects a send to an unlisted group with a typed error and never calls the client", async () => {
+      const original = jest.fn().mockResolvedValue("ok");
+      const client = { sendMessage: original };
+      lock.installSendLock(client);
+
+      await expect(client.sendMessage("999@g.us", "hi")).rejects.toMatchObject({
+        code: "group_not_allowed",
+      });
+      expect(original).not.toHaveBeenCalled();
+      expect(lock.getSendLockDepth()).toBe(0);
+    });
+
+    it("lets a listed group and a DM through", async () => {
+      const original = jest.fn().mockResolvedValue("ok");
+      const client = { sendMessage: original };
+      lock.installSendLock(client);
+
+      await expect(client.sendMessage("111@g.us", "hi")).resolves.toBe("ok");
+      await expect(client.sendMessage("237690123456@c.us", "hi")).resolves.toBe("ok");
+      expect(original).toHaveBeenCalledTimes(2);
+    });
+  });
 });

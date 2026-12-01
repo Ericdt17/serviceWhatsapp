@@ -465,7 +465,9 @@ describe("botHealthServer", () => {
 
     expect(res.status).toBe(502);
     expect(res.body.error).toBe("send_failed");
-    expect(res.body.message).toMatch(/group not found/);
+    // LIV-221: the raw err.message is logged on the bot, never returned.
+    expect(res.body.message).toBe("Failed to send text via WhatsApp");
+    expect(res.body.message).not.toMatch(/group not found/);
   });
 
   it("POST /internal/send-text dry_run skips sendText", async () => {
@@ -1368,6 +1370,362 @@ describe("botHealthServer", () => {
       await lookup(port, "never-sent");
 
       expect(fs.existsSync(ledgerFile)).toBe(false);
+    });
+  });
+
+  describe("LIV-221 Phase 4: health fields, allowlist, sanitized errors", () => {
+    const GROUP = "120363123456789012@g.us";
+    const OTHER_GROUP = "120363999999999999@g.us";
+    const TOKEN = { "X-Bot-Internal-Token": "test-secret" };
+    const PDF = Buffer.from("%PDF-1.4").toString("base64");
+    const SECRET = "secret-detail 237690000000";
+    const prevAllow = process.env.WA_SEND_GROUP_ALLOWLIST;
+    let dir;
+    let ledgerFile;
+    let nextPort = 37780;
+
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "send-phase4-"));
+      ledgerFile = path.join(dir, "ledger.json");
+      process.env.ISSUE_REMINDER_IDEMPOTENCY_FILE = path.join(
+        dir,
+        "issue-reminders.json"
+      );
+      issueReminderIdempotency.resetForTests();
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+      if (prevAllow === undefined) delete process.env.WA_SEND_GROUP_ALLOWLIST;
+      else process.env.WA_SEND_GROUP_ALLOWLIST = prevAllow;
+      delete process.env.ISSUE_REMINDER_IDEMPOTENCY_FILE;
+      issueReminderIdempotency.resetForTests();
+    });
+
+    async function start(options) {
+      nextPort += 1;
+      process.env.BOT_HEALTH_PORT = String(nextPort);
+      process.env.BOT_HEALTH_BIND = "127.0.0.1";
+      serverInfo = startBotHealthServer({
+        getStatus: async () => ({ ready: true, clientReady: true }),
+        internalToken: "test-secret",
+        outboundEnabled: true,
+        ...options,
+      });
+      await new Promise((resolve) =>
+        serverInfo.server.once("listening", resolve)
+      );
+      return serverInfo.port;
+    }
+
+    describe("/health", () => {
+      it("returns lastReadyAt and sendLockDepth", async () => {
+        const port = await start({
+          getStatus: async () => ({
+            ready: true,
+            clientReady: true,
+            lastReadyAt: "2026-12-01T10:00:00.000Z",
+          }),
+        });
+
+        const res = await get("/health", port);
+
+        expect(res.status).toBe(200);
+        expect(res.body.lastReadyAt).toBe("2026-12-01T10:00:00.000Z");
+        expect(res.body.sendLockDepth).toBe(0);
+      });
+
+      it("keeps lastReadyAt when ready has dropped, and null when never ready", async () => {
+        let port = await start({
+          getStatus: async () => ({
+            ready: false,
+            clientReady: false,
+            lastReadyAt: "2026-12-01T10:00:00.000Z",
+          }),
+        });
+        const dropped = await get("/health", port);
+        expect(dropped.status).toBe(503);
+        expect(dropped.body.ready).toBe(false);
+        expect(dropped.body.lastReadyAt).toBe("2026-12-01T10:00:00.000Z");
+        expect(dropped.body.sendLockDepth).toBe(0);
+
+        await new Promise((resolve) => serverInfo.server.close(resolve));
+        port = await start({
+          getStatus: async () => ({ ready: false, clientReady: false }),
+        });
+        const never = await get("/health", port);
+        expect(never.body.lastReadyAt).toBeNull();
+      });
+
+      it("reports the send lock depth while a send is in flight", async () => {
+        const { withSendLock } = require("../../lib/waSendLock");
+        let release;
+        const held = withSendLock(
+          () =>
+            new Promise((resolve) => {
+              release = resolve;
+            })
+        );
+        const port = await start({});
+
+        const during = await get("/health", port);
+        release();
+        await held;
+        const after = await get("/health", port);
+
+        expect(during.body.sendLockDepth).toBe(1);
+        expect(after.body.sendLockDepth).toBe(0);
+      });
+    });
+
+    describe("group allowlist", () => {
+      it("refuses send-text to an unlisted group with 400 and writes no ledger row", async () => {
+        process.env.WA_SEND_GROUP_ALLOWLIST = GROUP;
+        const sendText = jest.fn();
+        const ledger = createSendTextLedger({ filePath: ledgerFile });
+        const port = await start({ sendText, sendTextLedger: ledger });
+
+        const res = await post(
+          "/internal/send-text",
+          port,
+          { whatsapp_group_id: OTHER_GROUP, message: "Hi", request_id: "req-1" },
+          TOKEN
+        );
+
+        expect(res.status).toBe(400);
+        expect(res.body.success).toBe(false);
+        expect(res.body.error).toBe("group_not_allowed");
+        expect(sendText).not.toHaveBeenCalled();
+        expect(ledger.get("req-1")).toBeNull();
+        expect(fs.existsSync(ledgerFile)).toBe(false);
+      });
+
+      it("refuses the legacy body and a dry run to an unlisted group", async () => {
+        process.env.WA_SEND_GROUP_ALLOWLIST = GROUP;
+        const sendText = jest.fn();
+        const port = await start({ sendText });
+
+        const legacy = await post(
+          "/internal/send-text",
+          port,
+          { whatsapp_group_id: OTHER_GROUP, message: "Hi" },
+          TOKEN
+        );
+        const dryRun = await post(
+          "/internal/send-text",
+          port,
+          { whatsapp_group_id: OTHER_GROUP, message: "Hi", dry_run: true },
+          TOKEN
+        );
+
+        expect(legacy.status).toBe(400);
+        expect(legacy.body.error).toBe("group_not_allowed");
+        expect(dryRun.status).toBe(400);
+        expect(dryRun.body.error).toBe("group_not_allowed");
+        expect(sendText).not.toHaveBeenCalled();
+      });
+
+      it("allows send-text to a listed group", async () => {
+        process.env.WA_SEND_GROUP_ALLOWLIST = `${GROUP},120363000000000000@g.us`;
+        const sendText = jest.fn().mockResolvedValue("id-1");
+        const port = await start({
+          sendText,
+          sendTextLedger: createSendTextLedger({ filePath: ledgerFile }),
+        });
+
+        const res = await post(
+          "/internal/send-text",
+          port,
+          { whatsapp_group_id: GROUP, message: "Hi", request_id: "req-1" },
+          TOKEN
+        );
+
+        expect(res.status).toBe(200);
+        expect(sendText).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not filter a direct message", async () => {
+        process.env.WA_SEND_GROUP_ALLOWLIST = GROUP;
+        const sendTextDm = jest.fn().mockResolvedValue("dm-1");
+        const port = await start({ sendTextDm });
+
+        const res = await post(
+          "/internal/send-text-dm",
+          port,
+          { recipient_phone: "237693663641", message: "Voici votre bulletin" },
+          TOKEN
+        );
+
+        expect(res.status).toBe(200);
+        expect(sendTextDm).toHaveBeenCalledTimes(1);
+      });
+
+      it("refuses send-document to an unlisted group with 400, not 200", async () => {
+        process.env.WA_SEND_GROUP_ALLOWLIST = GROUP;
+        const sendDocument = jest.fn();
+        const port = await start({ sendDocument });
+
+        const res = await post(
+          "/internal/send-document",
+          port,
+          { whatsapp_group_id: OTHER_GROUP, filename: "r.pdf", pdf_base64: PDF },
+          TOKEN
+        );
+
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe("group_not_allowed");
+        expect(sendDocument).not.toHaveBeenCalled();
+      });
+
+      it("maps a group_not_allowed error thrown by the send wrapper to 400", async () => {
+        const { GroupNotAllowedError } = require("../../lib/waSendAllowlist");
+        const sendDocument = jest
+          .fn()
+          .mockRejectedValue(new GroupNotAllowedError(OTHER_GROUP));
+        const sendText = jest
+          .fn()
+          .mockRejectedValue(new GroupNotAllowedError(OTHER_GROUP));
+        const port = await start({ sendDocument, sendText });
+        jest.spyOn(console, "log").mockImplementation(() => {});
+
+        const doc = await post(
+          "/internal/send-document",
+          port,
+          { whatsapp_group_id: OTHER_GROUP, filename: "r.pdf", pdf_base64: PDF },
+          TOKEN
+        );
+        const text = await post(
+          "/internal/send-text",
+          port,
+          { whatsapp_group_id: OTHER_GROUP, message: "Hi" },
+          TOKEN
+        );
+
+        expect(doc.status).toBe(400);
+        expect(doc.body.error).toBe("group_not_allowed");
+        expect(text.status).toBe(400);
+        expect(text.body.error).toBe("group_not_allowed");
+      });
+
+      it("has no restriction when the allowlist is empty", async () => {
+        process.env.WA_SEND_GROUP_ALLOWLIST = "";
+        const sendText = jest.fn().mockResolvedValue("id-1");
+        const port = await start({ sendText });
+
+        const res = await post(
+          "/internal/send-text",
+          port,
+          { whatsapp_group_id: OTHER_GROUP, message: "Hi" },
+          TOKEN
+        );
+
+        expect(res.status).toBe(200);
+      });
+    });
+
+    describe("token and sanitized errors", () => {
+      it("returns 401 for a wrong token", async () => {
+        const sendText = jest.fn();
+        const port = await start({ sendText });
+
+        const res = await post(
+          "/internal/send-text",
+          port,
+          { whatsapp_group_id: GROUP, message: "Hi" },
+          { "X-Bot-Internal-Token": "wrong-secret" }
+        );
+
+        expect(res.status).toBe(401);
+        expect(res.body.error).toBe("unauthorized");
+        expect(sendText).not.toHaveBeenCalled();
+      });
+
+      it("does not echo err.message from any send endpoint", async () => {
+        const boom = () => jest.fn().mockRejectedValue(new Error(SECRET));
+        const port = await start({
+          sendText: boom(),
+          sendTextDm: boom(),
+          sendDocument: boom(),
+          sendDocumentDm: boom(),
+          sendIssueReminder: boom(),
+        });
+        jest.spyOn(console, "log").mockImplementation(() => {});
+
+        const responses = [
+          await post(
+            "/internal/send-text",
+            port,
+            { whatsapp_group_id: GROUP, message: "Hi" },
+            TOKEN
+          ),
+          await post(
+            "/internal/send-text-dm",
+            port,
+            { recipient_phone: "237693663641", message: "Hi" },
+            TOKEN
+          ),
+          await post(
+            "/internal/send-document",
+            port,
+            { whatsapp_group_id: GROUP, filename: "r.pdf", pdf_base64: PDF },
+            TOKEN
+          ),
+          await post(
+            "/internal/send-document-dm",
+            port,
+            { recipient_phone: "237693663641", filename: "r.pdf", pdf_base64: PDF },
+            TOKEN
+          ),
+          await post(
+            "/internal/issue-reminders/send",
+            port,
+            {
+              issueId: 42,
+              type: "created",
+              recipientPhone: "+237690123456",
+              title: "Faire l inventaire",
+              priority: "high",
+              dueDate: "2026-09-26T18:00:00+01:00",
+              assignedBy: "Eric",
+              idempotencyKey: "issue:42:created:sanitize",
+            },
+            TOKEN
+          ),
+        ];
+
+        for (const res of responses) {
+          expect(res.status).toBe(502);
+          expect(res.body.error).toBe("send_failed");
+          expect(typeof res.body.message).toBe("string");
+          expect(res.body.message.length).toBeGreaterThan(0);
+          expect(JSON.stringify(res.body)).not.toContain("secret-detail");
+          expect(JSON.stringify(res.body)).not.toContain("237690000000");
+        }
+      });
+
+      it("tells the backend a number is not on WhatsApp without echoing the number", async () => {
+        const err = new Error(
+          "Phone number is not registered on WhatsApp: 237693663641@c.us"
+        );
+        err.code = "not_on_whatsapp";
+        const sendTextDm = jest.fn().mockRejectedValue(err);
+        const port = await start({ sendTextDm });
+        jest.spyOn(console, "log").mockImplementation(() => {});
+
+        const res = await post(
+          "/internal/send-text-dm",
+          port,
+          { recipient_phone: "237693663641", message: "Hi" },
+          TOKEN
+        );
+
+        expect(res.status).toBe(502);
+        expect(res.body.error).toBe("send_failed");
+        expect(res.body.message).toBe(
+          "Phone number is not registered on WhatsApp"
+        );
+      });
     });
   });
 });
