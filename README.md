@@ -70,7 +70,8 @@ Full template: [wwebjs-bot/.envexample](wwebjs-bot/.envexample).
 | [wwebjs-bot/devops/](wwebjs-bot/devops/) | **DevOps folder** — watchdog, crontab example, file index |
 | [wwebjs-bot/local-dev/](wwebjs-bot/local-dev/) | **Local fixtures** — seed txs, catalog dump, WhatsApp test messages |
 | [wwebjs-bot/docs/HOW_THE_BOT_WORKS.md](wwebjs-bot/docs/HOW_THE_BOT_WORKS.md) | Staff — formats, `#link`, onboarding |
-| [wwebjs-bot/docs/DEPLOY_STAGING.md](wwebjs-bot/docs/DEPLOY_STAGING.md) | Staging bot VPS deploy |
+| [wwebjs-bot/docs/ENVIRONMENTS.md](wwebjs-bot/docs/ENVIRONMENTS.md) | Production and staging bots: folders, ports, sessions, release workflow |
+| [wwebjs-bot/docs/DEPLOY_STAGING.md](wwebjs-bot/docs/DEPLOY_STAGING.md) | First staging bot VPS deploy (older; read ENVIRONMENTS.md first) |
 | [wwebjs-bot/docs/OPS_RUNBOOK.md](wwebjs-bot/docs/OPS_RUNBOOK.md) | Ops — health, alerts, reconnect |
 | [PRODUCTION_DEPLOYMENT_CHECKLIST.md](PRODUCTION_DEPLOYMENT_CHECKLIST.md) | Prod checklist |
 | [WHATSAPP_SERVICE_ROLLOUT.md](WHATSAPP_SERVICE_ROLLOUT.md) | Integration roadmap |
