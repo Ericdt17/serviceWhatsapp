@@ -70,6 +70,7 @@ WhatsApp message → message / message_create events
 | `scheduledDeliveryDate.js` | Sets next-day delivery when order arrives after cutoff hour (default 18:00) |
 | `waSendLock.js` | One in-process lock on every WhatsApp send, with a minimum gap (`WA_SEND_MIN_INTERVAL_MS`). Not reentrant |
 | `sendTextLedger.js` | File-backed record of queue sends by `request_id` (`started` → `sent` / `failed`); fails closed if unreadable |
+| `waMediaSendPatch.js` | Runtime fix so media sends (PDF, image) work on the pinned library; remove once upstream ships the fix |
 | `waSendAllowlist.js` | Optional `WA_SEND_GROUP_ALLOWLIST`: refuses sends to unlisted groups (unset everywhere by decision) |
 
 ### Test structure (`src/__tests__/`)

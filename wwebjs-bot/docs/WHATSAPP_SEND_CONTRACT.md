@@ -61,7 +61,11 @@ looked up later. **Without it** the route behaves as it always did, and nothing 
 | 504 | `send_unconfirmed` | The send timed out or the page was lost. It may have gone. | Look up by id |
 | timeout / other | — | Unknown. | Look up by id |
 
-`message_id` is `null` on success only when the library returned no id.
+`message_id` can be `null` on success. On the account used for the 2026-12-01 test run
+**every** successful send returned `message_id: null`, although the messages reached the
+group: the pinned library did not hand back the id. Do not treat a `null` id as a failure,
+and do not rely on having a WhatsApp message id to store. The no-duplicate guarantee does
+not depend on it; it rests on the `request_id`.
 
 Success body:
 
@@ -163,7 +167,13 @@ Core API outage pauses WhatsApp sends even though WhatsApp itself is fine. This 
 existing meaning of `ready` and was not changed.
 
 `lastReadyAt` tracks WhatsApp only. If it moved since the backend last looked, the bot
-reconnected or restarted in between.
+reconnected or restarted in between. Just after a start, `ready` can be true for a few
+seconds while `lastReadyAt` is still `null`.
+
+**After a Core API outage, `ready` can stay false for up to 15 minutes.** While Core API
+is down the bot's circuit breaker opens (5 failures in a row), and it stays open for its
+cooldown (15 minutes by default) even if Core API comes back sooner. Sends return 503
+`bot_not_ready` for that whole time. Restarting the bot clears the breaker at once.
 
 ---
 
@@ -235,6 +245,14 @@ messages from every group and still creates orders.
 - **No fallback for group messages.** There is no second sender and no other transport. A
   group message that cannot go through this bot does not go at all.
 - **Local acceptance only.** See "What 'sent' means".
+- **Media sends rely on a runtime patch.** PDF and image sends fail on the pinned library
+  against current WhatsApp Web. `src/lib/waMediaSendPatch.js` works around it in the page
+  before each media send. Remove it once the pinned library includes the upstream fix.
+- **A forced kill leaves the browser behind.** After `kill -9` or a hard crash, the bot's
+  Chromium processes and the `Singleton*` lock files in
+  `.wwebjs_auth/session-<CLIENT_ID>/` remain, and the next start fails with "The browser is
+  already running". Kill those Chromium processes and delete the `Singleton*` files, then
+  start the bot. A normal stop cleans up by itself. Never run two bots on one session.
 - **Timeout detection is by error text.** The bot recognises Puppeteer timeout and
   lost-page errors by name and wording to return `send_unconfirmed`. An ambiguous error it
   does not recognise is reported as `send_failed`, which the backend retries. Review after

@@ -9,7 +9,7 @@ or a retry. The lock is not a second queue. Durability of the queue stays in the
 **Branch:** `edjou/liv-221-whatsapp-bot-implement-reliable-queued-message`  
 **Base for PRs:** `main`  
 **Last updated:** 2026-12-01  
-**Current phase:** 5 Done · Phase 6 next (needs a running test bot)
+**Current phase:** 6 Done with caveats (local run 2026-12-01; two acceptance checks partial, release gate open)
 
 ---
 
@@ -169,7 +169,7 @@ Do not reopen them without asking.
 | 3 | Lookup by request id | Done | Claude Code | 2026-12-01 |
 | 4 | Health, allowlist, token, sanitized errors | Done | Claude Code | 2026-12-01 |
 | 5 | Contract, limits, regression | Done | Claude Code | 2026-12-01 |
-| 6 | Staging acceptance evidence | Not started | | |
+| 6 | Staging acceptance evidence | Done with caveats | Claude Code | 2026-12-01 |
 
 Statuses: `Not started` · `In progress` · `Blocked` · `Done`
 
@@ -452,7 +452,7 @@ Refs LIV-221
 
 ## Phase 6 — Staging acceptance evidence
 
-**Status:** Not started  
+**Status:** Done with caveats  
 **Goal:** Run the acceptance checks on an isolated test account and test groups. No production deploy.
 
 ### Scope (when a bot process and test groups exist)
@@ -486,7 +486,32 @@ Refs LIV-221
 
 ### Exit notes
 
-- (fill when Done)
+Run on 2026-12-01 (UTC) against a local bot (`CLIENT_ID=livsight-local`, Core API on `localhost:4040`), group `120363424985037911@g.us`. All test messages start with `[TEST LIV-221]`.
+
+| Check | Result | Evidence | Caveat |
+|---|---|---|---|
+| Overlap and gap | Pass (backend sends) | 19:39:55: ids `phase6-193955-ov0/ov1/ov2` fired together; responses at +0.07 s, +1.09 s, +2.11 s; `/health` `sendLockDepth: 2` during, 0 after | No bot-originated reply was mixed into the burst |
+| Same id twice, survives restart | Pass | 19:37:26: `phase6-193726-twice` POSTed twice → 200 `replayed: false`, then 200 `replayed: true`; human confirmed one message in the group. 19:42:17, after a bot restart: 200 `replayed: true`, no new message | `message_id` was `null` every time |
+| Kill, lookup is `started` | Pass | 19:43:21: `phase6-194321-kill-a` sent, `phase6-194321-kill-b` recorded `started`, bot killed with SIGKILL. 19:43:55 after restart: lookup B `started`; re-POST B → 409 `send_started`, no send | The kill landed while B waited on the lock, not in the instant after a send |
+| Not ready records nothing; resume | Pass (not-ready) | 20:10:58, Core API stopped: `/health` 503; `phase6-201058-notready` → 503 `bot_not_ready`; lookup `not_seen`; no ledger row. 20:28:16, Core API back and bot restarted: same id → 200 `replayed: false` | Not-ready came from Core API, not a WhatsApp disconnect. Resume was after a restart (see breaker finding) |
+| Allowlist refuses an unlisted group | Pass | 19:43:55, bot started with `WA_SEND_GROUP_ALLOWLIST=120363424985037911@g.us`: send to `120363000000000000@g.us` → 400 `group_not_allowed`, lookup `not_seen`; send to the listed group → 200. Allowlist unset again afterwards | — |
+| Legacy send-text | Pass | 19:39:53 and 20:41:36: 200 without `request_id`, ledger untouched | — |
+| send-document | Pass after fix | 19:40: 502 on this branch and on `main` (WhatsApp Web error "Data passed to getter must include an id property"). 20:41:28 with `waMediaSendPatch`: 200; human confirmed the PDF arrived | Pre-existing library bug, fixed in a separate commit |
+| Issue reminder | Not run | — | No phone number supplied |
+| Non-sending checks | Pass | 19:33–19:34: lookup unknown id → 200 `not_seen`; wrong token → 401; malformed id → 400; dry run with `request_id` → 200 and lookup still `not_seen` | — |
+
+Findings:
+
+- **No message ids.** Every successful send returned `message_id: null` on this account. Recorded in the contract.
+- **15-minute pause after a Core API outage.** The Core API circuit breaker kept `ready` false after Core API was back; a restart cleared it. Existing behaviour; recorded in the contract.
+- **Media sends were broken on the pinned library.** Fixed by `src/lib/waMediaSendPatch.js` (runtime page patch, removable once upstream ships the fix). `send-document-dm` uses the same path but was not tested live.
+- **A forced kill leaves Chromium and `Singleton*` lock files**, which block the next start. Recovery steps are in the contract.
+- **Misleading 503 text:** "WhatsApp client is not ready" is returned when Core API is the cause. Not changed.
+- **`ready` before `lastReadyAt`:** for a few seconds after start `ready` was true while `lastReadyAt` was still null.
+- **Not an isolated test account.** The account receives personal status updates. The Linear release gate asks for an isolated test account, so this run may not count as final staging evidence for LIV-230.
+- **Operational slip during the run:** the agent's own background bot and the human's terminal bot briefly competed for the same session ("The browser is already running"). Resolved by stopping the agent's copy.
+
+Linear: acceptance "Same request ID twice", "Kill between send and record" and "Allowlist" ticked. "Sends never overlap" and "Disconnect" left open because of the caveats above. Both release-gate boxes left open.
 
 ---
 
@@ -541,4 +566,4 @@ re-fetch Linear → propose flips → human OK → update Linear (not only this 
 - [x] Legacy send-text, send-document, and issue reminders still pass
 - [x] Contract doc states local-accept success, the pin, and rollback
 - [x] A `started` row is never evicted and a failed ledger write never sends
-- [ ] Staging evidence recorded on test groups only
+- [x] Staging evidence recorded on test groups only (local run; account not isolated — see Phase 6 exit notes)
