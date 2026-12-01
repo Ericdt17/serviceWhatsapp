@@ -14,6 +14,7 @@ const { handleStatusUpdate } = require("./statusUpdateHandler");
 const { handleDelivery } = require("./deliveryHandler");
 const { handleStaffCommand } = require("./staffCommands");
 const botLogger = require("../lib/botLogger");
+const { withSendLock } = require("../lib/waSendLock");
 const {
   buildLinkWelcomeMessage,
   resolveStoreUrlsFromEnv,
@@ -476,20 +477,24 @@ async function sendLinkMessage(client, whatsappGroupId, groupName) {
       const page = client.pupPage;
       if (!page || page.isClosed()) throw new Error("Puppeteer page not available");
 
-      const result = await page.evaluate(
-        async (groupId, msg) => {
-          try {
-            if (window.WWebJS?.sendMessage) {
-              await window.WWebJS.sendMessage(groupId, msg);
-              return { success: true };
+      // Lock only this page.evaluate send. Methods 1 and 3 use
+      // client.sendMessage, which takes the (non-reentrant) lock itself.
+      const result = await withSendLock(() =>
+        page.evaluate(
+          async (groupId, msg) => {
+            try {
+              if (window.WWebJS?.sendMessage) {
+                await window.WWebJS.sendMessage(groupId, msg);
+                return { success: true };
+              }
+              throw new Error("WWebJS.sendMessage not available");
+            } catch (e) {
+              return { success: false, error: e.message };
             }
-            throw new Error("WWebJS.sendMessage not available");
-          } catch (e) {
-            return { success: false, error: e.message };
-          }
-        },
-        whatsappGroupId,
-        text
+          },
+          whatsappGroupId,
+          text
+        )
       );
 
       if (!result.success) throw new Error(result.error);

@@ -7,6 +7,7 @@ const { createRemindersWorker } = require("./reminders/worker");
 const { generateDailyReport } = require("./lib/daily-report");
 const botAlerts = require("./lib/botAlerts");
 const { startBotHealthServer } = require("./lib/botHealthServer");
+const { installSendLock } = require("./lib/waSendLock");
 const {
   reorganizeDeliveryMessageWithAI,
 } = require("./lib/deliveryMessageReorganize");
@@ -128,6 +129,10 @@ const client = new Client({
     path: "./.wwebjs_cache/",
   },
 });
+
+// LIV-221: every client.sendMessage (and so msg.reply / chat.sendMessage) goes
+// through one in-process lock with a minimum gap between sends.
+installSendLock(client);
 
 // Kill the Chrome subprocess on any process exit (process.exit from watchdog,
 // fatal disconnect, or graceful SIGTERM) so it doesn't outlive Node as a zombie.

@@ -9,7 +9,7 @@ or a retry. The lock is not a second queue. Durability of the queue stays in the
 **Branch:** `edjou/liv-221-whatsapp-bot-implement-reliable-queued-message`  
 **Base for PRs:** `main`  
 **Last updated:** 2026-12-01  
-**Current phase:** 0 Done · Phase 1 next
+**Current phase:** 1 Done · Phase 2 next
 
 ---
 
@@ -164,7 +164,7 @@ Do not reopen them without asking.
 | Phase | Name | Status | Owner / agent | Completed |
 |---|---|---|---|---|
 | 0 | Preconditions and Linear gate | Done | Cursor, Claude Code | 2026-12-01 |
-| 1 | Send lock and minimum spacing | Not started | | |
+| 1 | Send lock and minimum spacing | Done | Claude Code | 2026-12-01 |
 | 2 | Request id, durable ledger, result classes | Not started | | |
 | 3 | Lookup by request id | Not started | | |
 | 4 | Health, allowlist, token, sanitized errors | Not started | | |
@@ -214,7 +214,7 @@ Refs LIV-221
 
 ## Phase 1 — Send lock and minimum spacing
 
-**Status:** Not started  
+**Status:** Done  
 **Goal:** Backend-requested sends and bot-originated replies never overlap, and they respect the minimum gap.
 
 ### Scope (TDD)
@@ -249,7 +249,13 @@ Refs LIV-221
 
 ### Exit notes
 
-- (fill when Done)
+- Done 2026-12-01. `src/lib/waSendLock.js`: `withSendLock`, `getSendLockDepth`, `getMinIntervalMs`, `installSendLock` (wraps `client.sendMessage` once; a second install is a no-op).
+- `index.js` installs the lock right after the client is created. `messageHandler.js` (`#link` Method 2) and `waGroupReply.js` wrap only their `page.evaluate` send.
+- Behaviour change: with the default 1000 ms, every bot message waits at least one second after the previous send settled.
+- `src/__tests__/setEnv.js` sets `WA_SEND_MIN_INTERVAL_MS=0` so the gap does not slow the unit suite; `waSendLock.test.js` sets its own interval with fake timers.
+- The install call in `index.js` is not unit-tested (the file starts a real client); it is first exercised in Phase 6.
+- Verification: the three scoped Jest files pass; full `npm test` 724 passed, 23 skipped, 0 failed.
+- Linear: requirement "Send lock" ticked. Acceptance "sends never overlap" stays open until Phase 6.
 
 ---
 
@@ -500,7 +506,7 @@ re-fetch Linear → propose flips → human OK → update Linear (not only this 
 
 ## Acceptance criteria checklist (local mirror)
 
-- [ ] Sends through the lock never overlap and respect `WA_SEND_MIN_INTERVAL_MS`
+- [x] Sends through the lock never overlap and respect `WA_SEND_MIN_INTERVAL_MS` (unit; live check in Phase 6)
 - [ ] Same `request_id` returns one message id and does not send twice, including after reload
 - [ ] Lookup after a kill between send and record is `started`
 - [ ] Not ready is 503 and writes no `started` row

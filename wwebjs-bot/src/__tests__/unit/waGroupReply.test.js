@@ -4,6 +4,10 @@ const {
   replyInWhatsappGroup,
   quoteIdCandidates,
 } = require("../../lib/waGroupReply");
+const {
+  installSendLock,
+  getSendLockDepth,
+} = require("../../lib/waSendLock");
 
 describe("quoteIdCandidates", () => {
   it("includes serialized, short id, and group-prefixed keys", () => {
@@ -157,5 +161,58 @@ describe("replyInWhatsappGroup", () => {
       sendSeen: false,
       ignoreQuoteErrors: false,
     });
+  });
+
+  it("runs the puppeteer quoted send inside the send lock", async () => {
+    let depthDuringEvaluate = null;
+    const evaluate = jest.fn(async () => {
+      depthDuringEvaluate = getSendLockDepth();
+      return { ok: true, quoted: true, usedId: "false_120363@g.us_ABC" };
+    });
+
+    await replyInWhatsappGroup({
+      client: { pupPage: { evaluate, isClosed: () => false } },
+      whatsappGroupId: "120363@g.us",
+      msg: { id: { _serialized: "false_120363@g.us_ABC", id: "ABC" } },
+      text: "hello",
+    });
+
+    expect(depthDuringEvaluate).toBe(1);
+    expect(getSendLockDepth()).toBe(0);
+  });
+
+  it("falls back to a locked client.sendMessage without deadlock when the puppeteer send fails", async () => {
+    const rawSend = jest.fn().mockResolvedValue(undefined);
+    const evaluate = jest.fn().mockResolvedValue({
+      ok: false,
+      error: "quoted_msg_not_in_store",
+    });
+    const client = {
+      sendMessage: rawSend,
+      pupPage: { evaluate, isClosed: () => false },
+    };
+    installSendLock(client);
+    // Production wiring: Message.reply ends in the locked client.sendMessage.
+    const msg = {
+      id: { _serialized: "false_120363@g.us_ABC", id: "ABC" },
+      reply: (text, chatId, options) =>
+        client.sendMessage(chatId, text, options),
+    };
+
+    await expect(
+      replyInWhatsappGroup({
+        client,
+        whatsappGroupId: "120363@g.us",
+        msg,
+        text: "hello",
+      })
+    ).resolves.toBeUndefined();
+
+    expect(rawSend).toHaveBeenCalledTimes(1);
+    expect(rawSend).toHaveBeenCalledWith("120363@g.us", "hello", {
+      sendSeen: false,
+      ignoreQuoteErrors: false,
+    });
+    expect(getSendLockDepth()).toBe(0);
   });
 });

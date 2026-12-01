@@ -1,5 +1,7 @@
 "use strict";
 
+const { withSendLock } = require("./waSendLock");
+
 /**
  * Collect possible WhatsApp Store keys for the message being replied to.
  * LID / @g.us serialization often differs from msg.id._serialized.
@@ -129,11 +131,10 @@ async function replyInWhatsappGroup({ client, whatsappGroupId, msg, text }) {
 
   if (pageReady && groupId) {
     try {
-      const result = await page.evaluate(
-        sendQuotedReplyInPage,
-        groupId,
-        text,
-        quoteIds
+      // Lock only this page.evaluate send. The fallbacks below end in
+      // client.sendMessage, which takes the (non-reentrant) lock itself.
+      const result = await withSendLock(() =>
+        page.evaluate(sendQuotedReplyInPage, groupId, text, quoteIds)
       );
       if (result?.ok || result?.quoted) {
         console.log(
