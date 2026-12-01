@@ -42,6 +42,7 @@ local-dev/
 !docs/OPS_RUNBOOK.md
 !docs/FALSE_DELIVERY_PREVENTION_PLAN.md
 !docs/WHATSAPP_RELIABLE_QUEUED_SEND_PLAN.md
+!docs/WHATSAPP_SEND_CONTRACT.md
 !devops/README.md
 !deploy/
 

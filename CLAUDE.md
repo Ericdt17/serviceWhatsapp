@@ -68,6 +68,9 @@ WhatsApp message → message / message_create events
 | `botHealthServer.js` | HTTP health endpoint (`/health`) for Uptime Kuma / watchdog cron |
 | `botMetrics.js` | In-memory counters (ordersOk, ordersFailed, waReconnects, etc.) |
 | `scheduledDeliveryDate.js` | Sets next-day delivery when order arrives after cutoff hour (default 18:00) |
+| `waSendLock.js` | One in-process lock on every WhatsApp send, with a minimum gap (`WA_SEND_MIN_INTERVAL_MS`). Not reentrant |
+| `sendTextLedger.js` | File-backed record of queue sends by `request_id` (`started` → `sent` / `failed`); fails closed if unreadable |
+| `waSendAllowlist.js` | Optional `WA_SEND_GROUP_ALLOWLIST`: refuses sends to unlisted groups (unset everywhere by decision) |
 
 ### Test structure (`src/__tests__/`)
 
@@ -78,7 +81,9 @@ WhatsApp message → message / message_create events
 
 ### whatsapp-web.js version pin
 
-The package is pinned to commit `b0e8693` and uses WA Web HTML `2.2413.51-beta`. Do **not** update this pin — newer builds (2.3000+) fail to inject `Store`, so `ready` events and `#link` never fire.
+The package is pinned to commit `942d236` (v1.34.7). The pin lives only in `package-lock.json`: `package.json` has no commit ref and the deploy runs `npm install`. Do **not** bump the library or regenerate the lockfile without a full retest on a test account — `ready` events, `#link` and every send depend on it injecting WhatsApp Web's `Store`.
+
+No WA Web HTML version is pinned: `src/index.js` uses a local `webVersionCache` (`./.wwebjs_cache/`), which caches the live WA Web on first run and reuses it on restart.
 
 ## Core mode env vars
 
@@ -103,6 +108,7 @@ See `.envexample` for the full list including circuit breaker, idempotency file,
 See [wwebjs-bot/docs/DEPLOY_STAGING.md](wwebjs-bot/docs/DEPLOY_STAGING.md).
 Staff guide: [wwebjs-bot/docs/HOW_THE_BOT_WORKS.md](wwebjs-bot/docs/HOW_THE_BOT_WORKS.md).
 Ops runbook: [wwebjs-bot/docs/OPS_RUNBOOK.md](wwebjs-bot/docs/OPS_RUNBOOK.md).
+Queued send contract (backend → bot): [wwebjs-bot/docs/WHATSAPP_SEND_CONTRACT.md](wwebjs-bot/docs/WHATSAPP_SEND_CONTRACT.md).
 
 - Bot VPS: PM2 `whatsapp-bot-core` at `/opt/livsight-whatsapp-core`
 - Core VPS: `https://livsighttest.didierdjakoua.site`

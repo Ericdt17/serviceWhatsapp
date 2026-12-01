@@ -9,7 +9,7 @@ or a retry. The lock is not a second queue. Durability of the queue stays in the
 **Branch:** `edjou/liv-221-whatsapp-bot-implement-reliable-queued-message`  
 **Base for PRs:** `main`  
 **Last updated:** 2026-12-01  
-**Current phase:** 4 Done · Phase 5 next
+**Current phase:** 5 Done · Phase 6 next (needs a running test bot)
 
 ---
 
@@ -168,7 +168,7 @@ Do not reopen them without asking.
 | 2 | Request id, durable ledger, result classes | Done | Claude Code | 2026-12-01 |
 | 3 | Lookup by request id | Done | Claude Code | 2026-12-01 |
 | 4 | Health, allowlist, token, sanitized errors | Done | Claude Code | 2026-12-01 |
-| 5 | Contract, limits, regression | Not started | | |
+| 5 | Contract, limits, regression | Done | Claude Code | 2026-12-01 |
 | 6 | Staging acceptance evidence | Not started | | |
 
 Statuses: `Not started` · `In progress` · `Blocked` · `Done`
@@ -411,7 +411,7 @@ Refs LIV-221
 
 ## Phase 5 — Contract, limits, regression
 
-**Status:** Not started  
+**Status:** Done  
 **Goal:** Operators and LIV-218 can read the contract, the pin, and the rollback. The full unit suite still passes.
 
 ### Scope
@@ -442,7 +442,11 @@ Refs LIV-221
 
 ### Exit notes
 
-- (fill when Done)
+- Done 2026-12-01. `docs/WHATSAPP_SEND_CONTRACT.md` published and whitelisted in `.gitignore`. `docs/OPS_RUNBOOK.md` lists the lookup route and points to the contract. `CLAUDE.md` pin section rewritten (commit `942d236`, lockfile-only, stale `2.2413.51-beta` claim removed), three new lib modules listed, contract linked.
+- No application code changed in this phase.
+- Two parts of the contract are reasoned from the code, not tested on a server: the ledger recovery procedure, and the pin wording (the old "newer builds fail to inject Store" claim could not be verified, so the text only says not to bump without a retest).
+- Verification: full `npm test` 818 passed, 23 skipped, 0 failed.
+- Linear: requirements "Confirm what success means" and "Document the limitation" ticked; acceptance "Legacy send-text, send-document, issue reminders and existing tests still pass" ticked. The release-gate box (tests, code review, security checks) stays open until the human confirms review and security checks.
 
 ---
 
@@ -534,7 +538,7 @@ re-fetch Linear → propose flips → human OK → update Linear (not only this 
 - [x] Lookup after a kill between send and record is `started` (unit, reloaded file; live check in Phase 6)
 - [x] Not ready is 503 and writes no `started` row (unit; live check in Phase 6)
 - [x] Allowlist refuses an unlisted group (unit; one live check in Phase 6, then unset)
-- [ ] Legacy send-text, send-document, and issue reminders still pass
-- [ ] Contract doc states local-accept success, the pin, and rollback
+- [x] Legacy send-text, send-document, and issue reminders still pass
+- [x] Contract doc states local-accept success, the pin, and rollback
 - [x] A `started` row is never evicted and a failed ledger write never sends
 - [ ] Staging evidence recorded on test groups only
