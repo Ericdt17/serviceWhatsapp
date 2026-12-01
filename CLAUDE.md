@@ -124,6 +124,16 @@ Common types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `perf`, `ci`, 
 Breaking: `type!:` and/or footer `BREAKING CHANGE: ...`.  
 Imperative description, no trailing period. Only commit when asked.
 
+## Linear ↔ GitHub (required before coding)
+
+When work is for a Linear issue (`LIV-N` named by the user, the branch, or a Linear URL):
+
+- **Branch:** use Linear's git branch name; it contains the issue id (e.g. `liv-221`).
+- **Commits:** every commit links the issue: `[LIV-N]` in the subject and/or `Refs LIV-N` in the body. Use `Fixes LIV-N` only when the human says the issue is finished.
+- **PR title:** Conventional Commit + `[LIV-N]`.
+- **PR body:** `Fixes LIV-N` or `Refs LIV-N` near the top.
+- **No invented links:** never invent other Linear ids.
+
 ## TDD (required)
 
 Same rule as Cursor: `.cursor/rules/tdd.mdc`.
