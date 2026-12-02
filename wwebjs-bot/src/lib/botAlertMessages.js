@@ -20,6 +20,12 @@ function waDisconnectedReminder(minutes, reason) {
   );
 }
 
+function waBrowserLinkLost() {
+  return withPrefix(
+    "Lien avec le navigateur WhatsApp perdu — envois bloqués. Redémarrage du bot."
+  );
+}
+
 function waReconnected() {
   return withPrefix("Bot reconnecté — WhatsApp OK.");
 }
@@ -116,6 +122,7 @@ module.exports = {
   startup,
   waDisconnected,
   waDisconnectedReminder,
+  waBrowserLinkLost,
   waReconnected,
   apiSessionLost,
   apiReconnecting,

@@ -21,8 +21,61 @@ See also: [QR_RECOVERY.md](./QR_RECOVERY.md), [DEPLOY_STAGING.md](./DEPLOY_STAGI
 | Session WhatsApp fermée (LOGOUT). Rescanner le QR | Fatal disconnect — session logged out | Follow [QR_RECOVERY.md](./QR_RECOVERY.md): restore session backup or scan new QR on VPS |
 | Échec connexion WhatsApp — rescanner le QR | Auth failure during connect | Same as LOGOUT runbook |
 | QR non scanné depuis N min | QR displayed but not scanned | SSH + scan QR (`pm2 logs` shows QR or `qr-code.png` in app dir) |
+| Lien avec le navigateur WhatsApp perdu — envois bloqués. Redémarrage du bot. | The bot lost its link to its own browser while WhatsApp stayed connected. It cannot send. It exits and PM2 restarts it | Expect "Bot en ligne — WhatsApp prêt" within about a minute. If not → `pm2 logs whatsapp-bot-core`, `pgrep -af chrome` for orphans. **Count these: see "Lost link to the browser" below** |
 | WhatsApp non prêt depuis N min | Client state not CONNECTED | `pm2 restart whatsapp-bot-core`; check Chrome orphans: `pgrep -af chrome` |
 | Bot reconnecté — WhatsApp OK | Recovery (informational) | No action |
+
+---
+
+## Lost link to the browser (watch closely)
+
+**What it is.** The bot drives WhatsApp Web through a headless browser over a debugging
+connection. That connection can close while the browser and WhatsApp stay healthy. The bot
+can then neither send nor read the WhatsApp state, and WhatsApp emits no disconnect event.
+
+**Why it matters.** Before the fix of 2026-12-02 the bot kept answering `ready: true` in this
+state. Every queued message failed with `send_unconfirmed` and became `UNCERTAIN` in the
+backend queue, needing an admin to re-queue each one, until someone restarted the bot. Found
+on 2026-12-02 during the LIV-218 and LIV-194 live runs (LIV-221).
+
+**What the bot does now.**
+
+- `/health` answers `ready: false` and `pageReachable: false` (HTTP 503), so Uptime Kuma sees
+  it and the backend queue pauses by itself.
+- Send routes answer 503 `bot_not_ready` and record nothing: no message becomes `UNCERTAIN`.
+- The bot logs `browser_link_lost`, sends the Discord alert above, and exits after
+  `BOT_EXIT_ON_FATAL_DELAY_MS` (8 s) so PM2 starts a clean process. With
+  `BOT_EXIT_ON_FATAL_DISCONNECT=false` it stays up and not ready instead: do not set that on a
+  server.
+
+**Known trigger.** On a Mac, headless Chrome closes the connection each time the display
+turns off (six drops out of six matched the system power log to the second). The reason
+inside Chrome is not known. A server without a display does not have this trigger.
+
+**What is not known.** The staging and production bots were never inspected for this. It is
+not known whether their link ever drops for another reason.
+
+**What to watch after each deploy, for the first week.**
+
+| Signal | Where | Healthy |
+|---|---|---|
+| "Lien avec le navigateur WhatsApp perdu" alerts | Discord | None. One is worth a look; repeats mean a real problem on that server |
+| `browser_link_lost` log lines | `pm2 logs whatsapp-bot-core \| grep browser_link_lost` | None |
+| Restart count | `pm2 status` (↺ column) | Not climbing between deploys |
+| `/health` | Uptime Kuma, or `curl -s http://127.0.0.1:3099/health` | `ready: true`, `pageReachable: true`, `whatsappState: "CONNECTED"` |
+| `UNCERTAIN` messages | Dashboard queue page, or `GET /api/whatsapp/outbound-queue/summary` | 0 |
+
+Each restart costs about a minute during which the bot does not listen to the merchant
+groups. Whether orders posted in that minute are picked up afterwards has not been verified,
+so a bot that restarts often must be investigated, not left to self-heal.
+
+**If it repeats on a server.** Record the time of each drop and compare with what the
+server was doing (deploy, memory pressure with `free -m`, Chrome crashes in `pm2 logs`).
+The close itself can be seen by logging the debugging WebSocket's close code; on the Mac it
+was 1006 with the browser closing first and no error on the bot's side.
+
+**Local development.** Keep the display awake while the bot runs, or it will drop at the
+next display sleep: `caffeinate -d` in a spare terminal.
 
 ---
 
