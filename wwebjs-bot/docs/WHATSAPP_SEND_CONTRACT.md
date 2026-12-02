@@ -161,10 +161,20 @@ Notes:
 | `whatsappState` | Raw WhatsApp state, e.g. `CONNECTED`. |
 | `lastReadyAt` | ISO time WhatsApp last became ready. Kept when `ready` drops. `null` if never ready since the process started. |
 | `sendLockDepth` | Sends in flight (0 or 1) plus sends waiting for the lock. |
+| `pageReachable` | `false` when the bot cannot reach its WhatsApp page (state read failed or did not answer in 5 s). `ready` is then `false` too. |
 
 **`ready` includes Core API.** The backend pauses the queue when `ready` is false, so a
 Core API outage pauses WhatsApp sends even though WhatsApp itself is fine. This is the
 existing meaning of `ready` and was not changed.
+
+**`ready` needs the page to answer.** The bot drives WhatsApp Web through a browser. The
+link between the bot and that browser can close while WhatsApp itself stays connected; the
+bot then cannot send, and WhatsApp emits no disconnect event. Since 2026-12-02 the bot
+reports `ready: false` and `pageReachable: false` in that state, send routes answer 503
+`bot_not_ready` without recording anything, and the bot exits after
+`BOT_EXIT_ON_FATAL_DELAY_MS` so its process manager starts a clean one (unless
+`BOT_EXIT_ON_FATAL_DISCONNECT=false`, in which case it stays up and not ready). Before that
+fix it kept reporting ready while every send failed with `send_unconfirmed`.
 
 `lastReadyAt` tracks WhatsApp only. If it moved since the backend last looked, the bot
 reconnected or restarted in between. Just after a start, `ready` can be true for a few
@@ -253,6 +263,11 @@ messages from every group and still creates orders.
   `.wwebjs_auth/session-<CLIENT_ID>/` remain, and the next start fails with "The browser is
   already running". Kill those Chromium processes and delete the `Singleton*` files, then
   start the bot. A normal stop cleans up by itself. Never run two bots on one session.
+- **Do not run the bot on a machine that sleeps its display.** On macOS, headless Chrome
+  closes its debugging connection each time the display turns off (observed six times out
+  of six on 2026-12-02, to the second). The bot then loses its page as described under
+  Health. Locally, keep the display awake while the bot runs (`caffeinate -d`). A server
+  without a display does not have this trigger.
 - **Timeout detection is by error text.** The bot recognises Puppeteer timeout and
   lost-page errors by name and wording to return `send_unconfirmed`. An ambiguous error it
   does not recognise is reported as `send_failed`, which the backend retries. Review after

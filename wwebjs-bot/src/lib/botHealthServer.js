@@ -227,6 +227,9 @@ function startBotHealthServer(options) {
       ready: Boolean(status.ready),
       whatsappState: status.state ?? null,
       clientReady: Boolean(status.clientReady),
+      // False when this process cannot reach the WhatsApp page; ready is then
+      // false too, whatever clientReady says.
+      pageReachable: status.pageReachable !== false,
       // LIV-221: what the backend queue needs to pause and resume.
       // lastReadyAt = latest WhatsApp-ready transition (kept when ready drops).
       // sendLockDepth = in-flight send (0 or 1) plus callers waiting.

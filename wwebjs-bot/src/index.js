@@ -36,6 +36,7 @@ const {
   registerGracefulShutdown,
 } = require("./lib/gracefulShutdown");
 const { createReconnectScheduler } = require("./lib/waReconnect");
+const { createBrowserLinkWatch } = require("./lib/waBrowserLink");
 const { onMessage } = require("./handlers/messageHandler");
 const coreApi = require("./services/coreApiClient");
 const { getBotHealthStatus } = require("./lib/botHealthStatus");
@@ -184,12 +185,32 @@ const waReconnect = createReconnectScheduler({
   },
 });
 
+// The link to the browser can close while WhatsApp itself stays connected, and
+// WhatsApp then emits no "disconnected" event. Mark the bot not ready and exit
+// so the process manager starts a clean one (the exit handler kills Chrome).
+const browserLink = createBrowserLinkWatch({
+  isShuttingDown,
+  onLost: () => {
+    botRuntimeState.setClientReady(false);
+    botLogger.wa.error(
+      { event: "browser_link_lost" },
+      "Lost the link to the WhatsApp browser"
+    );
+    console.error(
+      "\n❌ Lost the link to the WhatsApp browser — sends cannot go through."
+    );
+    botAlerts.notifyDisconnected("BROWSER_LINK_LOST");
+    exitOnFatalWhatsApp("BROWSER_LINK_LOST");
+  },
+});
+
 if (config.AI_DELIVERY_FALLBACK_ENABLED && !config.OPENAI_API_KEY) {
   console.warn("[config] AI_DELIVERY_FALLBACK_ENABLED=true but OPENAI_API_KEY is missing — AI fallback will be skipped on every malformed message.");
   botAlerts.notifyProcessError("config", new Error("AI_DELIVERY_FALLBACK_ENABLED=true but OPENAI_API_KEY is not set — AI fallback disabled"));
 }
 
 client.on("loading_screen", (percent, message) => {
+  browserLink.watch(client);
   console.log(`   ⏳ Loading WhatsApp Web: ${percent}% — ${message || ""}`);
 });
 
@@ -383,6 +404,8 @@ async function finalizeBotReady(source) {
   }
 
   botRuntimeState.setClientReady(true);
+  browserLink.reset();
+  browserLink.watch(client);
 
   if (source === "authenticated-fallback") {
     // LoadUtils injection failed mid-auth (WA page navigated, flushing the
@@ -455,6 +478,7 @@ client.on("ready", async () => {
 // Authenticated = session cookies accepted. Does NOT mean Store is injected or
 // events are flowing — only the real `ready` event guarantees that.
 client.on("authenticated", async () => {
+  browserLink.watch(client);
   console.log("\n" + "=".repeat(60));
   console.log("✅ AUTHENTICATED SUCCESSFULLY!");
   console.log("✅ Session saved!");
@@ -529,6 +553,9 @@ client.on("auth_failure", (msg) => {
 
 // When client is disconnected
 client.on("disconnected", (reason) => {
+  // The library closes the browser right after this event; that close is its
+  // own, not a lost link.
+  browserLink.expectClose();
   botRuntimeState.setClientReady(false);
   botAlerts.notifyDisconnected(reason);
   botLogger.wa.warn({ event: "bot_disconnected", reason }, "WhatsApp disconnected");
