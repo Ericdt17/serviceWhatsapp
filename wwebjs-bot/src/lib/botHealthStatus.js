@@ -5,6 +5,7 @@ const coreApi = require("../services/coreApiClient");
 const botAlerts = require("./botAlerts");
 const { isOpen, remainingOpenMs } = require("./coreApiCircuitBreaker");
 const botMetrics = require("./botMetrics");
+const botRuntimeState = require("./botRuntimeState");
 
 /**
  * Shared health probe for /health, botAlerts heartbeat, and DM #status.
@@ -40,6 +41,7 @@ async function getBotHealthStatus({ client, clientReady }) {
     ready,
     state,
     clientReady: Boolean(clientReady),
+    lastReadyAt: botRuntimeState.getLastReadyAt(),
     coreApiOk,
     coreApiError,
     coreApiSkipped,

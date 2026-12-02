@@ -7,6 +7,9 @@ const { createRemindersWorker } = require("./reminders/worker");
 const { generateDailyReport } = require("./lib/daily-report");
 const botAlerts = require("./lib/botAlerts");
 const { startBotHealthServer } = require("./lib/botHealthServer");
+const { installSendLock } = require("./lib/waSendLock");
+const { installMediaSendPatch } = require("./lib/waMediaSendPatch");
+const { getDefaultLedger } = require("./lib/sendTextLedger");
 const {
   reorganizeDeliveryMessageWithAI,
 } = require("./lib/deliveryMessageReorganize");
@@ -128,6 +131,13 @@ const client = new Client({
     path: "./.wwebjs_cache/",
   },
 });
+
+// LIV-221: every client.sendMessage (and so msg.reply / chat.sendMessage) goes
+// through one in-process lock with a minimum gap between sends.
+// Media sends need a runtime fix on the pinned library (see waMediaSendPatch).
+// Installed first so the send lock below wraps it.
+installMediaSendPatch(client);
+installSendLock(client);
 
 // Kill the Chrome subprocess on any process exit (process.exit from watchdog,
 // fatal disconnect, or graceful SIGTERM) so it doesn't outlive Node as a zombie.
@@ -267,6 +277,17 @@ async function fetchHealthStatus() {
   });
 }
 
+// LIV-221: durable ledger of queue sends (request_id). Loaded at startup.
+const sendTextLedger = getDefaultLedger();
+if (!sendTextLedger.isAvailable()) {
+  botAlerts.notifyProcessError(
+    "send-ledger",
+    new Error(
+      "Send ledger file is unreadable; queue sends are refused until it is repaired"
+    )
+  );
+}
+
 const healthServerHandle = startBotHealthServer({
   getStatus: fetchHealthStatus,
   internalToken: process.env.BOT_INTERNAL_TOKEN || null,
@@ -278,6 +299,7 @@ const healthServerHandle = startBotHealthServer({
     sendDocumentDmToWhatsapp(client, payload),
   sendTextDm: async (payload) => sendTextDmToWhatsapp(client, payload),
   sendText: async (payload) => sendTextToWhatsapp(client, payload),
+  sendTextLedger,
   sendIssueReminder: async (payload) =>
     sendIssueReminderToWhatsapp(client, payload),
   reorganizeDeliveryMessage: (text) =>

@@ -6,7 +6,12 @@ const {
   validateSendDocumentBody,
   validateSendTextBody,
   verifyInternalToken,
+  isAmbiguousSendError,
+  isValidRequestId,
+  publicSendFailureMessage,
 } = require("./botOutboundDocument");
+const { getSendLockDepth } = require("./waSendLock");
+const { isGroupSendAllowed } = require("./waSendAllowlist");
 const { validateSendDocumentDmBody } = require("./botOutboundDocumentDm");
 const { validateSendTextDmBody } = require("./botOutboundTextDm");
 const { validateIssueReminderBody } = require("./issueReminderSend");
@@ -16,6 +21,7 @@ const INTERNAL_SEND_PATH = "/internal/send-document";
 const INTERNAL_SEND_DOCUMENT_DM_PATH = "/internal/send-document-dm";
 const INTERNAL_SEND_TEXT_DM_PATH = "/internal/send-text-dm";
 const INTERNAL_SEND_TEXT_PATH = "/internal/send-text";
+const INTERNAL_SEND_TEXT_LOOKUP_PREFIX = "/internal/send-text/by-request/";
 const INTERNAL_REORGANIZE_DELIVERY_PATH = "/internal/reorganize-delivery-message";
 const INTERNAL_DRAFT_ISSUE_PATH = "/internal/draft-issue-from-notes";
 const INTERNAL_POLISH_ISSUE_REPORT_PATH = "/internal/polish-issue-report";
@@ -57,6 +63,35 @@ function readJsonBody(req, maxBytes = 15 * 1024 * 1024) {
 function jsonResponse(res, status, body) {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
+}
+
+/** 400 for a group that is off WA_SEND_GROUP_ALLOWLIST. Nothing was sent. */
+function refuseGroupNotAllowed(res, groupId) {
+  console.log(
+    `[health] send refused: group ${groupId} is not on WA_SEND_GROUP_ALLOWLIST`
+  );
+  jsonResponse(res, 400, {
+    success: false,
+    error: "group_not_allowed",
+    message: "This group is not on the bot's send allowlist",
+  });
+}
+
+/**
+ * Response for a send that threw. The raw error is logged here and never
+ * returned: the body carries a stable error code and a fixed message.
+ */
+function respondSendFailure(res, err, { label, fallback, groupId }) {
+  if (err && err.code === "group_not_allowed") {
+    refuseGroupNotAllowed(res, err.groupId || groupId);
+    return;
+  }
+  console.log(`[health] ${label} failed: ${err?.message || err}`);
+  jsonResponse(res, 502, {
+    success: false,
+    error: "send_failed",
+    message: publicSendFailureMessage(err, fallback),
+  });
 }
 
 /**
@@ -137,6 +172,7 @@ function assertInternalToken(req, res, internalToken) {
  * POST /internal/send-document → send PDF to WhatsApp group (backend only).
  * POST /internal/send-document-dm → send PDF DM to phone (backend only).
  * POST /internal/send-text → send plain text to WhatsApp group (backend only).
+ * GET /internal/send-text/by-request/:requestId → result of a queue send (backend only).
  * POST /internal/issue-reminders/send → DM Issue reminder to assignee (backend only).
  * POST /internal/reorganize-delivery-message → AI reorganize delivery paste (backend only).
  * POST /internal/draft-issue-from-notes → AI draft issue title+description (backend only).
@@ -148,6 +184,7 @@ function assertInternalToken(req, res, internalToken) {
  *   sendDocumentDm?: (payload: { chatId: string, filename: string, pdfBase64: string, caption: string }) => Promise<string|null>,
  *   sendTextDm?: (payload: { chatId: string, message: string }) => Promise<string|null>,
  *   sendText?: (payload: { groupId: string, message: string, dryRun: boolean }) => Promise<string|null>,
+ *   sendTextLedger?: ReturnType<typeof import('./sendTextLedger').createSendTextLedger>,
  *   sendIssueReminder?: (payload: object) => Promise<string|null>,
  *   reorganizeDeliveryMessage?: (text: string) => Promise<{ ok: boolean, reorganized_text?: string, error?: string, message?: string }>,
  *   draftIssueFromNotes?: (text: string) => Promise<{ ok: boolean, title?: string, description?: string, error?: string, message?: string }>,
@@ -172,6 +209,7 @@ function startBotHealthServer(options) {
     sendDocumentDm,
     sendTextDm,
     sendText,
+    sendTextLedger = null,
     sendIssueReminder,
     reorganizeDeliveryMessage,
     draftIssueFromNotes,
@@ -189,6 +227,11 @@ function startBotHealthServer(options) {
       ready: Boolean(status.ready),
       whatsappState: status.state ?? null,
       clientReady: Boolean(status.clientReady),
+      // LIV-221: what the backend queue needs to pause and resume.
+      // lastReadyAt = latest WhatsApp-ready transition (kept when ready drops).
+      // sendLockDepth = in-flight send (0 or 1) plus callers waiting.
+      lastReadyAt: status.lastReadyAt ?? null,
+      sendLockDepth: getSendLockDepth(),
       coreApiOk:
         status.coreApiSkipped === true ? null : status.coreApiOk !== false,
       coreApiError: status.coreApiError ?? null,
@@ -261,6 +304,11 @@ function startBotHealthServer(options) {
       return;
     }
 
+    if (!isGroupSendAllowed(validation.data.groupId)) {
+      refuseGroupNotAllowed(res, validation.data.groupId);
+      return;
+    }
+
     try {
       await sendDocument(validation.data);
       jsonResponse(res, 200, {
@@ -270,10 +318,10 @@ function startBotHealthServer(options) {
         filename: validation.data.filename,
       });
     } catch (err) {
-      jsonResponse(res, 502, {
-        success: false,
-        error: "send_failed",
-        message: err.message || "Failed to send document via WhatsApp",
+      respondSendFailure(res, err, {
+        label: `send-document group=${validation.data.groupId}`,
+        fallback: "Failed to send document via WhatsApp",
+        groupId: validation.data.groupId,
       });
     }
   }
@@ -335,10 +383,9 @@ function startBotHealthServer(options) {
         message_id: messageId || null,
       });
     } catch (err) {
-      jsonResponse(res, 502, {
-        success: false,
-        error: "send_failed",
-        message: err.message || "Failed to send document DM via WhatsApp",
+      respondSendFailure(res, err, {
+        label: "send-document-dm",
+        fallback: "Failed to send document DM via WhatsApp",
       });
     }
   }
@@ -399,10 +446,98 @@ function startBotHealthServer(options) {
         message_id: messageId || null,
       });
     } catch (err) {
+      respondSendFailure(res, err, {
+        label: "send-text-dm",
+        fallback: "Failed to send text DM via WhatsApp",
+      });
+    }
+  }
+
+  /**
+   * Queue send (LIV-221): request_id present. Records "started" in the ledger
+   * before sending, the outcome after, and never retries — the backend owns
+   * retry and backoff. Error bodies carry fixed messages, never err.message.
+   */
+  async function handleQueueSendText(res, data) {
+    const { groupId, requestId } = data;
+
+    let decision;
+    try {
+      if (!sendTextLedger) {
+        throw new Error("no send ledger wired");
+      }
+      // Synchronous check + "started" write, before waiting on the send lock.
+      decision = sendTextLedger.begin(requestId, { groupId });
+    } catch (err) {
+      console.error(
+        `[health] send-text ledger unavailable requestId=${requestId}: ${err.message}`
+      );
+      jsonResponse(res, 503, {
+        success: false,
+        error: "ledger_unavailable",
+        message: "Send ledger is unavailable; nothing was sent",
+        request_id: requestId,
+      });
+      return;
+    }
+
+    if (decision.action === "replay") {
+      jsonResponse(res, 200, {
+        success: true,
+        sent: true,
+        whatsapp_group_id: groupId,
+        message_id: decision.messageId ?? null,
+        request_id: requestId,
+        replayed: true,
+      });
+      return;
+    }
+
+    if (decision.action === "in_progress") {
+      jsonResponse(res, 409, {
+        success: false,
+        error: "send_started",
+        message:
+          "This request_id was already started; its outcome is not recorded",
+        request_id: requestId,
+      });
+      return;
+    }
+
+    try {
+      const messageId = await sendText(data);
+      sendTextLedger.markSent(requestId, messageId ?? null);
+      jsonResponse(res, 200, {
+        success: true,
+        sent: true,
+        whatsapp_group_id: groupId,
+        message_id: messageId ?? null,
+        request_id: requestId,
+        replayed: false,
+      });
+    } catch (err) {
+      if (isAmbiguousSendError(err)) {
+        // The page may still complete the send: leave the row "started".
+        console.log(
+          `[health] send-text unconfirmed requestId=${requestId} group=${groupId}: ${err.message}`
+        );
+        jsonResponse(res, 504, {
+          success: false,
+          error: "send_unconfirmed",
+          message: "The send did not confirm; it may or may not have been sent",
+          request_id: requestId,
+        });
+        return;
+      }
+      sendTextLedger.markFailed(requestId, "send_failed");
+      console.log(
+        `[health] send-text failed requestId=${requestId} group=${groupId}: ${err.message}`
+      );
       jsonResponse(res, 502, {
         success: false,
         error: "send_failed",
-        message: err.message || "Failed to send text DM via WhatsApp",
+        message: "Failed to send text via WhatsApp",
+        request_id: requestId,
       });
     }
   }
@@ -455,9 +590,16 @@ function startBotHealthServer(options) {
       return;
     }
 
-    const { groupId, message, dryRun } = validation.data;
+    const { groupId, message, dryRun, requestId } = validation.data;
+
+    // Before the dry run and before any ledger write.
+    if (!isGroupSendAllowed(groupId)) {
+      refuseGroupNotAllowed(res, groupId);
+      return;
+    }
+
     console.log(
-      `[health] send-text group=${groupId} messageLength=${message.length} dryRun=${dryRun}`
+      `[health] send-text group=${groupId} messageLength=${message.length} dryRun=${dryRun}${requestId ? ` requestId=${requestId}` : ""}`
     );
 
     if (dryRun) {
@@ -471,6 +613,11 @@ function startBotHealthServer(options) {
       return;
     }
 
+    if (requestId) {
+      await handleQueueSendText(res, validation.data);
+      return;
+    }
+
     try {
       const messageId = await sendText(validation.data);
       jsonResponse(res, 200, {
@@ -480,15 +627,68 @@ function startBotHealthServer(options) {
         message_id: messageId ?? null,
       });
     } catch (err) {
-      console.log(
-        `[health] send-text failed group=${groupId} messageLength=${message.length}: ${err.message}`
-      );
-      jsonResponse(res, 502, {
-        success: false,
-        error: "send_failed",
-        message: err.message || "Failed to send text via WhatsApp",
+      respondSendFailure(res, err, {
+        label: `send-text group=${groupId} messageLength=${message.length}`,
+        fallback: "Failed to send text via WhatsApp",
+        groupId,
       });
     }
+  }
+
+  /**
+   * Lookup of a queue send by request id (LIV-221). Always HTTP 200 for a
+   * known or unknown id: an unknown id is "not_seen", never 404, because the
+   * backend reads a 404 here as "this bot has no lookup route". Token-gated,
+   * read-only, and it does not need WhatsApp to be ready.
+   */
+  function handleSendTextLookup(req, res, path) {
+    if (!assertInternalToken(req, res, internalToken)) {
+      return;
+    }
+
+    let requestId = null;
+    try {
+      requestId = decodeURIComponent(
+        path.slice(INTERNAL_SEND_TEXT_LOOKUP_PREFIX.length)
+      );
+    } catch {
+      requestId = null;
+    }
+    if (!isValidRequestId(requestId)) {
+      jsonResponse(res, 400, {
+        success: false,
+        error: "validation_error",
+        message: "request_id in the path is missing or invalid",
+      });
+      return;
+    }
+
+    let entry;
+    try {
+      if (!sendTextLedger) {
+        throw new Error("no send ledger wired");
+      }
+      entry = sendTextLedger.get(requestId);
+    } catch (err) {
+      console.error(
+        `[health] send-text lookup: ledger unavailable requestId=${requestId}: ${err.message}`
+      );
+      jsonResponse(res, 503, {
+        success: false,
+        error: "ledger_unavailable",
+        message: "Send ledger is unavailable; the result cannot be looked up",
+        request_id: requestId,
+      });
+      return;
+    }
+
+    jsonResponse(res, 200, {
+      success: true,
+      request_id: requestId,
+      status: entry ? entry.status : "not_seen",
+      message_id: entry?.messageId ?? null,
+      error: entry?.error ?? null,
+    });
   }
 
   async function handleIssueReminder(req, res) {
@@ -587,13 +787,9 @@ function startBotHealthServer(options) {
       });
     } catch (err) {
       issueReminderIdempotency.release(payload.idempotencyKey);
-      console.log(
-        `[health] issue-reminder failed issueId=${payload.issueId} type=${payload.type}: ${err.message}`
-      );
-      jsonResponse(res, 502, {
-        success: false,
-        error: "send_failed",
-        message: err.message || "Failed to send issue reminder via WhatsApp",
+      respondSendFailure(res, err, {
+        label: `issue-reminder issueId=${payload.issueId} type=${payload.type}`,
+        fallback: "Failed to send issue reminder via WhatsApp",
       });
     }
   }
@@ -794,10 +990,11 @@ function startBotHealthServer(options) {
       try {
         await handleSendDocument(req, res);
       } catch (err) {
+        console.error(`[health] handleSendDocument error: ${err?.message || err}`);
         jsonResponse(res, 500, {
           success: false,
           error: "internal_error",
-          message: err.message,
+          message: "Internal error",
         });
       }
       return;
@@ -807,10 +1004,11 @@ function startBotHealthServer(options) {
       try {
         await handleSendDocumentDm(req, res);
       } catch (err) {
+        console.error(`[health] handleSendDocumentDm error: ${err?.message || err}`);
         jsonResponse(res, 500, {
           success: false,
           error: "internal_error",
-          message: err.message,
+          message: "Internal error",
         });
       }
       return;
@@ -820,10 +1018,11 @@ function startBotHealthServer(options) {
       try {
         await handleSendTextDm(req, res);
       } catch (err) {
+        console.error(`[health] handleSendTextDm error: ${err?.message || err}`);
         jsonResponse(res, 500, {
           success: false,
           error: "internal_error",
-          message: err.message,
+          message: "Internal error",
         });
       }
       return;
@@ -833,10 +1032,11 @@ function startBotHealthServer(options) {
       try {
         await handleSendText(req, res);
       } catch (err) {
+        console.error(`[health] handleSendText error: ${err?.message || err}`);
         jsonResponse(res, 500, {
           success: false,
           error: "internal_error",
-          message: err.message,
+          message: "Internal error",
         });
       }
       return;
@@ -846,10 +1046,11 @@ function startBotHealthServer(options) {
       try {
         await handleIssueReminder(req, res);
       } catch (err) {
+        console.error(`[health] handleIssueReminder error: ${err?.message || err}`);
         jsonResponse(res, 500, {
           success: false,
           error: "internal_error",
-          message: err.message,
+          message: "Internal error",
         });
       }
       return;
@@ -907,6 +1108,28 @@ function startBotHealthServer(options) {
       return;
     }
 
+    if (path && path.startsWith(INTERNAL_SEND_TEXT_LOOKUP_PREFIX)) {
+      if (req.method !== "GET") {
+        jsonResponse(res, 405, {
+          success: false,
+          error: "method_not_allowed",
+          message: "Use GET for the send-text lookup",
+        });
+        return;
+      }
+      try {
+        handleSendTextLookup(req, res, path);
+      } catch (err) {
+        console.error(`[health] send-text lookup error: ${err.message}`);
+        jsonResponse(res, 500, {
+          success: false,
+          error: "internal_error",
+          message: "Lookup failed",
+        });
+      }
+      return;
+    }
+
     if (path !== "/health" && path !== "/metrics" && path !== "/") {
       jsonResponse(res, 404, { error: "not found" });
       return;
@@ -929,6 +1152,9 @@ function startBotHealthServer(options) {
     if (internalToken && outboundEnabled) {
       console.log(
         `[health] Outbound send endpoints http://${host}:${port}${INTERNAL_SEND_PATH}, http://${host}:${port}${INTERNAL_SEND_DOCUMENT_DM_PATH} and http://${host}:${port}${INTERNAL_SEND_TEXT_PATH}`
+      );
+      console.log(
+        `[health] Send-text lookup endpoint http://${host}:${port}${INTERNAL_SEND_TEXT_LOOKUP_PREFIX}:requestId`
       );
       console.log(
         `[health] Issue reminder endpoint http://${host}:${port}${INTERNAL_ISSUE_REMINDER_PATH}`
@@ -961,6 +1187,7 @@ module.exports = {
   INTERNAL_SEND_DOCUMENT_DM_PATH,
   INTERNAL_SEND_TEXT_DM_PATH,
   INTERNAL_SEND_TEXT_PATH,
+  INTERNAL_SEND_TEXT_LOOKUP_PREFIX,
   INTERNAL_REORGANIZE_DELIVERY_PATH,
   INTERNAL_DRAFT_ISSUE_PATH,
   INTERNAL_POLISH_ISSUE_REPORT_PATH,

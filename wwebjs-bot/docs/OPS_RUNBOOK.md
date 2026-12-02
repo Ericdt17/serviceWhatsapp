@@ -85,7 +85,8 @@ Internal HTTP on the health server (`BOT_HEALTH_PORT`, default `3099`). Auth: he
 | `POST /internal/send-document` | PDF relevé to **group** `@g.us` (existing) |
 | `POST /internal/send-document-dm` | PDF DM to **phone** (`@c.us` / LID) — e.g. HR payslips |
 | `POST /internal/send-text-dm` | Text DM to **phone** — e.g. payslip download link |
-| `POST /internal/send-text` | Plain text to **one** group (broadcast orchestration is on Spring) |
+| `POST /internal/send-text` | Plain text to **one** group (broadcast orchestration is on Spring). Optional `request_id` makes it a recorded queue send |
+| `GET /internal/send-text/by-request/<request_id>` | Result of a queue send: `not_seen`, `started`, `sent`, `failed` |
 | `POST /internal/issue-reminders/send` | Issue reminder DM to assignee phone (`@c.us`) |
 | `POST /internal/reorganize-delivery-message` | Réorganiser un message livraison collé (OpenAI, admin/agent) |
 | `POST /internal/draft-issue-from-notes` | Brouillon tâche (titre + description) depuis notes brutes |
@@ -93,6 +94,8 @@ Internal HTTP on the health server (`BOT_HEALTH_PORT`, default `3099`). Auth: he
 | `POST /internal/polish-issue-rejection-reason` | Améliorer un motif de rejet de rapport |
 
 **Nginx (si `WHATSAPP_BOT_BASE_URL=https://bot-health.livsight.com`)** — ajouter le proxy pour **chaque** route `/internal/*` (voir [deploy/nginx-bot-health.conf.example](../deploy/nginx-bot-health.conf.example)). Sans cela, le core reçoit une **404 nginx** → dashboard / app agent : « Assistance IA indisponible » / « Le bot a refusé… ». Les routes **Issue AI** (`draft-issue-from-notes`, `polish-issue-report`, `polish-issue-rejection-reason`) doivent être présentes sur le VPS prod.
+
+**Queued sends (backend queue, `request_id`, lookup, send lock, ledger file, rollback):** see [WHATSAPP_SEND_CONTRACT.md](WHATSAPP_SEND_CONTRACT.md). Failed sends return a fixed `message`; the raw error is in the bot log.
 
 **Send text — success**
 

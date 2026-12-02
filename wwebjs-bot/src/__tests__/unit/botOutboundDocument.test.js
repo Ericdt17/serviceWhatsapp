@@ -6,7 +6,9 @@ const {
   verifyInternalToken,
   sendDocumentToWhatsapp,
   sendTextToWhatsapp,
+  isAmbiguousSendError,
   MAX_TEXT_MESSAGE_LENGTH,
+  MAX_REQUEST_ID_LENGTH,
 } = require("../../lib/botOutboundDocument");
 
 describe("botOutboundDocument", () => {
@@ -188,6 +190,146 @@ describe("botOutboundDocument", () => {
         { groupId: "120363123456789012@g.us", message: "Hi" }
       );
       expect(messageId).toBeNull();
+    });
+  });
+
+  describe("validateSendTextBody request_id", () => {
+    const base = {
+      whatsapp_group_id: "120363123456789012@g.us",
+      message: "Annonce LivSight",
+    };
+
+    it("leaves requestId null when request_id is absent or null", () => {
+      expect(validateSendTextBody(base).data.requestId).toBeNull();
+      expect(
+        validateSendTextBody({ ...base, request_id: null }).data.requestId
+      ).toBeNull();
+    });
+
+    it("accepts a uuid request_id", () => {
+      const result = validateSendTextBody({
+        ...base,
+        request_id: "3f2b8c1e-9d4a-4b7e-8f21-0a1b2c3d4e5f",
+      });
+      expect(result.ok).toBe(true);
+      expect(result.data.requestId).toBe("3f2b8c1e-9d4a-4b7e-8f21-0a1b2c3d4e5f");
+    });
+
+    it("rejects an empty, non-string, too long or unsafe request_id", () => {
+      const bad = [
+        "",
+        "   ",
+        12345,
+        {},
+        "a".repeat(MAX_REQUEST_ID_LENGTH + 1),
+        "has space",
+        "a/b",
+        "../etc",
+      ];
+      for (const request_id of bad) {
+        const result = validateSendTextBody({ ...base, request_id });
+        expect(result.ok).toBe(false);
+        expect(result.errors.join(" ")).toMatch(/request_id/);
+      }
+    });
+  });
+
+  describe("isAmbiguousSendError", () => {
+    it("treats puppeteer timeouts and lost-page errors as ambiguous", () => {
+      const timeout = new Error("Runtime.callFunctionOn timed out.");
+      timeout.name = "ProtocolError";
+      const named = new Error("waiting failed");
+      named.name = "TimeoutError";
+      const ambiguous = [
+        timeout,
+        named,
+        new Error("Protocol error (Runtime.callFunctionOn): Target closed."),
+        new Error("Protocol error (Runtime.callFunctionOn): Session closed. Most likely the page has been closed."),
+        new Error("Execution context was destroyed, most likely because of a navigation."),
+        new Error("Navigating frame was detached"),
+        new Error("Timeout exceeded while waiting"),
+      ];
+      for (const err of ambiguous) {
+        expect(isAmbiguousSendError(err)).toBe(true);
+      }
+    });
+
+    it("treats ordinary send errors as not ambiguous", () => {
+      expect(isAmbiguousSendError(new Error("Evaluation failed: r"))).toBe(false);
+      expect(isAmbiguousSendError(new Error("wid error: invalid wid"))).toBe(false);
+      expect(isAmbiguousSendError(null)).toBe(false);
+      expect(isAmbiguousSendError(undefined)).toBe(false);
+    });
+  });
+
+  describe("verifyInternalToken timing-safe compare", () => {
+    const crypto = require("crypto");
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it("compares sha256 digests with crypto.timingSafeEqual", () => {
+      const spy = jest.spyOn(crypto, "timingSafeEqual");
+
+      expect(verifyInternalToken("secret", "secret")).toEqual({ ok: true });
+
+      expect(spy).toHaveBeenCalledTimes(1);
+      const [a, b] = spy.mock.calls[0];
+      expect(a).toHaveLength(32);
+      expect(b).toHaveLength(32);
+    });
+
+    it("rejects a token of a different length without throwing", () => {
+      expect(verifyInternalToken("s", "secret")).toEqual({
+        ok: false,
+        reason: "invalid",
+      });
+      expect(verifyInternalToken("secret-and-more", "secret")).toEqual({
+        ok: false,
+        reason: "invalid",
+      });
+    });
+
+    it("rejects a same-length wrong token", () => {
+      expect(verifyInternalToken("secreT", "secret")).toEqual({
+        ok: false,
+        reason: "invalid",
+      });
+    });
+
+    it("returns missing before any compare when the header is absent", () => {
+      const spy = jest.spyOn(crypto, "timingSafeEqual");
+      expect(verifyInternalToken("", "secret")).toEqual({
+        ok: false,
+        reason: "missing",
+      });
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("still trims surrounding whitespace on the header", () => {
+      expect(verifyInternalToken("  secret  ", "secret")).toEqual({ ok: true });
+    });
+  });
+
+  describe("publicSendFailureMessage", () => {
+    const { publicSendFailureMessage } = require("../../lib/botOutboundDocument");
+
+    it("returns the fixed fallback for an ordinary error", () => {
+      expect(
+        publicSendFailureMessage(
+          new Error("Evaluation failed at 237690000000"),
+          "Failed to send text via WhatsApp"
+        )
+      ).toBe("Failed to send text via WhatsApp");
+    });
+
+    it("returns a number-free message for not_on_whatsapp", () => {
+      const err = new Error("Phone number is not registered on WhatsApp: 237690000000@c.us");
+      err.code = "not_on_whatsapp";
+      expect(publicSendFailureMessage(err, "fallback")).toBe(
+        "Phone number is not registered on WhatsApp"
+      );
     });
   });
 });

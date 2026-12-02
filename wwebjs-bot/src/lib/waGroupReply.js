@@ -1,5 +1,8 @@
 "use strict";
 
+const { withSendLock } = require("./waSendLock");
+const { isGroupSendAllowed } = require("./waSendAllowlist");
+
 /**
  * Collect possible WhatsApp Store keys for the message being replied to.
  * LID / @g.us serialization often differs from msg.id._serialized.
@@ -120,6 +123,12 @@ async function sendQuotedReplyInPage(groupId, content, quoteIds) {
  */
 async function replyInWhatsappGroup({ client, whatsappGroupId, msg, text }) {
   const groupId = String(whatsappGroupId || "").trim();
+  if (groupId && !isGroupSendAllowed(groupId)) {
+    console.log(
+      `   ⏭️  Reply skipped: group ${groupId} is not on the send allowlist (WA_SEND_GROUP_ALLOWLIST)`
+    );
+    return;
+  }
   const quoteIds = quoteIdCandidates(msg, groupId);
   const page = client?.pupPage;
   const pageReady =
@@ -129,11 +138,10 @@ async function replyInWhatsappGroup({ client, whatsappGroupId, msg, text }) {
 
   if (pageReady && groupId) {
     try {
-      const result = await page.evaluate(
-        sendQuotedReplyInPage,
-        groupId,
-        text,
-        quoteIds
+      // Lock only this page.evaluate send. The fallbacks below end in
+      // client.sendMessage, which takes the (non-reentrant) lock itself.
+      const result = await withSendLock(() =>
+        page.evaluate(sendQuotedReplyInPage, groupId, text, quoteIds)
       );
       if (result?.ok || result?.quoted) {
         console.log(

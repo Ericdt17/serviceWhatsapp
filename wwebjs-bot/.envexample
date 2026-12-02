@@ -195,6 +195,20 @@ BOT_HEALTH_BIND=127.0.0.1
 # Generate a long random secret; must match WHATSAPP_BOT_INTERNAL_TOKEN on core / saasDelivery
 # BOT_INTERNAL_TOKEN=change-me-long-random-secret
 # BOT_OUTBOUND_ENABLED=true
+# Send lock (LIV-221): every WhatsApp send in the bot process is serialized.
+# Minimum gap in ms between the end of one send and the start of the next.
+# Default 1000. 0 disables the gap but keeps the lock.
+# WA_SEND_MIN_INTERVAL_MS=1000
+# Group allowlist (LIV-221) — NON-PRODUCTION ONLY. Comma-separated @g.us ids.
+# When set, every send to a group that is not listed is refused (backend sends
+# get HTTP 400 group_not_allowed; bot replies are skipped and logged).
+# Direct messages are not filtered. Leave unset in production.
+# WA_SEND_GROUP_ALLOWLIST=120363000000000001@g.us,120363000000000002@g.us
+# Send ledger (LIV-221): durable record of queue sends keyed by request_id.
+# Written before each send ("started") and after ("sent" / "failed").
+# If this file exists but is unreadable, queue sends return 503 until it is fixed.
+# WA_SEND_LEDGER_FILE=data/send-text-ledger.json
+# WA_SEND_LEDGER_MAX_ENTRIES=5000
 # File-backed dedup for issue reminder idempotencyKey (survives PM2 restart)
 # ISSUE_REMINDER_IDEMPOTENCY_FILE=data/issue-reminder-ids.json
 # ISSUE_REMINDER_IDEMPOTENCY_MAX_ENTRIES=5000

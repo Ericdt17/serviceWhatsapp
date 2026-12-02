@@ -226,6 +226,68 @@ describe("messageHandler onMessage", () => {
     );
   });
 
+  it("runs the #link puppeteer send inside the send lock and falls back without deadlock", async () => {
+    const {
+      installSendLock,
+      getSendLockDepth,
+    } = require("../../lib/waSendLock");
+    const { onMessage } = require("../../handlers/messageHandler");
+    const groupId = "120363424985037911@g.us";
+    const msg = groupOrderMsg({ body: "#link", from: groupId });
+
+    // Method 1 (client.sendMessage) fails, Method 2 (puppeteer) fails,
+    // Method 3 (client.sendMessage again) succeeds.
+    const rawSend = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("markedUnread"))
+      .mockResolvedValue(undefined);
+    let depthDuringPuppeteerSend = null;
+    const evaluate = jest.fn(async (_fn, ...args) => {
+      if (args.length === 2) {
+        depthDuringPuppeteerSend = getSendLockDepth();
+        return { success: false, error: "WWebJS.sendMessage not available" };
+      }
+      if (args.length === 1) return { name: "Pharmacie Test", notes: [] };
+      return undefined;
+    });
+    const client = clientStub({
+      sendMessage: rawSend,
+      pupPage: { isClosed: () => false, evaluate },
+    });
+    installSendLock(client);
+
+    await expect(onMessage(msg, client)).resolves.toBeUndefined();
+
+    expect(depthDuringPuppeteerSend).toBe(1);
+    expect(rawSend).toHaveBeenCalledTimes(2);
+    expect(getSendLockDepth()).toBe(0);
+  });
+
+  it("does not send the #link reply to a group that is off the allowlist", async () => {
+    const prevAllow = process.env.WA_SEND_GROUP_ALLOWLIST;
+    process.env.WA_SEND_GROUP_ALLOWLIST = "111@g.us";
+    try {
+      const { onMessage } = require("../../handlers/messageHandler");
+      const groupId = "120363424985037911@g.us";
+      const msg = groupOrderMsg({ body: "#link", from: groupId });
+      const evaluate = jest.fn().mockResolvedValue(undefined);
+      const client = clientStub({
+        pupPage: { isClosed: () => false, evaluate },
+      });
+
+      await expect(onMessage(msg, client)).resolves.toBeUndefined();
+
+      expect(client.sendMessage).not.toHaveBeenCalled();
+      // No puppeteer send (the 2-argument evaluate) either.
+      expect(
+        evaluate.mock.calls.some((call) => call.length === 3)
+      ).toBe(false);
+    } finally {
+      if (prevAllow === undefined) delete process.env.WA_SEND_GROUP_ALLOWLIST;
+      else process.env.WA_SEND_GROUP_ALLOWLIST = prevAllow;
+    }
+  });
+
   describe("GROUP_ID scope (staging on a shared number)", () => {
     const TARGET = "120363432971295471@g.us";
     const OTHER = "120363424985037911@g.us";
