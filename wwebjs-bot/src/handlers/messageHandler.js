@@ -80,10 +80,33 @@ function resolveWhatsappGroupId(msg, chat, chatId) {
   return candidates.find((id) => id.endsWith("@g.us")) || candidates[0] || "";
 }
 
+/**
+ * When GROUP_ID is set (staging on a shared phone number) the bot looks at one group only.
+ * WhatsApp still delivers every chat of the linked number, so the other groups and the
+ * status feed are dropped before anything is logged or processed.
+ * "#link" stays allowed in any group: it is how a group id is discovered.
+ */
+function isOutsideConfiguredGroup(msg) {
+  const target = config.GROUP_ID;
+  if (!target) return false;
+  const chat = String((msg.fromMe ? msg.to : msg.from) || "");
+  const isStatus = chat === "status@broadcast";
+  const isOtherGroup = chat.endsWith("@g.us") && chat !== target;
+  if (!isStatus && !isOtherGroup) return false;
+  const text = String(msg.body || "").trim().toLowerCase();
+  return !(isOtherGroup && (text === "#link" || text === "link"));
+}
+
 async function onMessage(msg, client) {
   try {
+    if (isOutsideConfiguredGroup(msg)) return;
+
     const messageText = msg.body || "";
-    const preview = messageText.substring(0, 80).replace(/\n/g, " ");
+    // With GROUP_ID set, never write the text of a chat that is not the configured group.
+    const loggable = !config.GROUP_ID || String(msg.from) === config.GROUP_ID;
+    const preview = loggable
+      ? messageText.substring(0, 80).replace(/\n/g, " ")
+      : "(hidden: outside GROUP_ID)";
     console.log(
       `🔔 MESSAGE EVENT FIRED from=${msg.from || "?"} author=${msg.author || "n/a"} body="${preview}"`
     );

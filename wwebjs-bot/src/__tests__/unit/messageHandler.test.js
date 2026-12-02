@@ -225,4 +225,122 @@ describe("messageHandler onMessage", () => {
       expect.objectContaining({ messageText: formulaire })
     );
   });
+
+  describe("GROUP_ID scope (staging on a shared number)", () => {
+    const TARGET = "120363432971295471@g.us";
+    const OTHER = "120363424985037911@g.us";
+    let logSpy;
+
+    beforeEach(() => {
+      config.GROUP_ID = TARGET;
+      logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+      jest.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      config.GROUP_ID = null;
+      jest.restoreAllMocks();
+    });
+
+    const logged = () => logSpy.mock.calls.map((c) => c.join(" ")).join("\n");
+
+    it("drops another group silently: nothing logged, nothing processed", async () => {
+      const { onMessage } = require("../../handlers/messageHandler");
+      const msg = groupOrderMsg({ body: "texte prive du marchand", from: OTHER });
+
+      await onMessage(msg, clientStub());
+
+      expect(logged()).not.toContain("texte prive du marchand");
+      expect(logged()).not.toContain("MESSAGE EVENT FIRED");
+      expect(coreApi.getClientByWhatsappGroup).not.toHaveBeenCalled();
+      expect(handleDelivery).not.toHaveBeenCalled();
+      expect(handleStaffCommand).not.toHaveBeenCalled();
+    });
+
+    it("drops the status feed silently", async () => {
+      const { onMessage } = require("../../handlers/messageHandler");
+      const msg = groupOrderMsg({
+        body: "statut d'un contact",
+        from: "status@broadcast",
+        author: "232293658574974@lid",
+      });
+
+      await onMessage(msg, clientStub());
+
+      expect(logged()).not.toContain("statut d'un contact");
+      expect(handleDelivery).not.toHaveBeenCalled();
+    });
+
+    it("drops the owner's own messages typed in another group", async () => {
+      const { onMessage } = require("../../handlers/messageHandler");
+      const msg = groupOrderMsg({
+        body: "message de moi dans un groupe prod",
+        fromMe: true,
+        from: "51360007479408@lid",
+        to: OTHER,
+      });
+
+      await onMessage(msg, clientStub());
+
+      expect(logged()).not.toContain("message de moi dans un groupe prod");
+    });
+
+    it("hides the text of a private chat", async () => {
+      const { onMessage } = require("../../handlers/messageHandler");
+      const msg = {
+        body: "message prive en DM",
+        from: "237692893739@c.us",
+        fromMe: false,
+        reply: jest.fn().mockResolvedValue(undefined),
+        getChat: jest.fn().mockRejectedValue(new Error("r")),
+        id: { _serialized: "false_237692893739@c.us_ABC", remote: "237692893739@c.us" },
+      };
+
+      await onMessage(msg, clientStub());
+
+      expect(logged()).not.toContain("message prive en DM");
+      expect(logged()).toContain("MESSAGE EVENT FIRED");
+    });
+
+    it("still answers #link in another group (how a group id is found)", async () => {
+      const { onMessage } = require("../../handlers/messageHandler");
+      const msg = groupOrderMsg({ body: "#link", from: OTHER });
+
+      await onMessage(msg, clientStub());
+
+      expect(logged()).toContain("#link detected");
+      expect(handleDelivery).not.toHaveBeenCalled();
+    });
+
+    it("processes the configured group and still logs its text", async () => {
+      const { onMessage } = require("../../handlers/messageHandler");
+      coreApi.getClientByWhatsappGroup.mockResolvedValue({
+        keycloakId: "kc-client-1",
+        source: "api",
+      });
+      const msg = groupOrderMsg({
+        body: "670111001\nAcide Glycolique\n5000\nAkwa",
+        from: TARGET,
+        id: { _serialized: `false_${TARGET}_ABC`, remote: TARGET },
+      });
+
+      await onMessage(msg, clientStub());
+
+      expect(handleDelivery).toHaveBeenCalledTimes(1);
+      expect(logged()).toContain("Acide Glycolique");
+    });
+
+    it("without GROUP_ID every group is processed as before", async () => {
+      config.GROUP_ID = null;
+      const { onMessage } = require("../../handlers/messageHandler");
+      coreApi.getClientByWhatsappGroup.mockResolvedValue({
+        keycloakId: "kc-client-1",
+        source: "api",
+      });
+
+      await onMessage(groupOrderMsg({ from: OTHER }), clientStub());
+
+      expect(handleDelivery).toHaveBeenCalledTimes(1);
+    });
+  });
 });
