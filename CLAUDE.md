@@ -68,6 +68,7 @@ WhatsApp message → message / message_create events
 | `botHealthServer.js` | HTTP health endpoint (`/health`) for Uptime Kuma / watchdog cron |
 | `botMetrics.js` | In-memory counters (ordersOk, ordersFailed, waReconnects, etc.) |
 | `scheduledDeliveryDate.js` | Sets next-day delivery when order arrives after cutoff hour (default 18:00) |
+| `waBrowserLink.js` | Watches the link to the WhatsApp browser; on an unexpected close the bot goes not-ready and exits for a clean restart |
 | `waSendLock.js` | One in-process lock on every WhatsApp send, with a minimum gap (`WA_SEND_MIN_INTERVAL_MS`). Not reentrant |
 | `sendTextLedger.js` | File-backed record of queue sends by `request_id` (`started` → `sent` / `failed`); fails closed if unreadable |
 | `waMediaSendPatch.js` | Runtime fix so media sends (PDF, image) work on the pinned library; remove once upstream ships the fix |

@@ -7,18 +7,54 @@ const { isOpen, remainingOpenMs } = require("./coreApiCircuitBreaker");
 const botMetrics = require("./botMetrics");
 const botRuntimeState = require("./botRuntimeState");
 
+const DEFAULT_STATE_READ_TIMEOUT_MS = 5000;
+
+function stateReadTimeoutMs() {
+  const parsed = Number(process.env.BOT_STATE_READ_TIMEOUT_MS);
+  return Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_STATE_READ_TIMEOUT_MS;
+}
+
+/**
+ * Reads the WhatsApp state from the page, bounded in time.
+ * `reachable` is false when the read throws or does not answer: the client is
+ * not started yet, or this process lost its link to the browser page.
+ * @param {{ getState: () => Promise<string|null> }} client
+ * @returns {Promise<{ state: string|null, reachable: boolean }>}
+ */
+async function readWhatsappState(client) {
+  let timer = null;
+  try {
+    const state = await Promise.race([
+      client.getState(),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("state read timed out")),
+          stateReadTimeoutMs()
+        );
+      }),
+    ]);
+    return { state: state ?? null, reachable: true };
+  } catch {
+    return { state: null, reachable: false };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Shared health probe for /health, botAlerts heartbeat, and DM #status.
+ *
+ * WhatsApp counts as ready only while the page answers. The "ready" event
+ * fires once and stays true after the link to the page is lost, so on its own
+ * it reported ready while every send failed (LIV-221 follow-up, 2026-12-02).
  * @param {{ client: object, clientReady: boolean }} ctx
  */
 async function getBotHealthStatus({ client, clientReady }) {
-  let state = null;
-  try {
-    state = await client.getState();
-  } catch {
-    /* client not initialized yet */
-  }
-  const whatsappReady = Boolean(clientReady) || state === "CONNECTED";
+  const { state, reachable } = await readWhatsappState(client);
+  const whatsappReady =
+    reachable && (Boolean(clientReady) || state === "CONNECTED");
 
   let coreApiOk = true;
   let coreApiError = null;
@@ -40,6 +76,7 @@ async function getBotHealthStatus({ client, clientReady }) {
   return {
     ready,
     state,
+    pageReachable: reachable,
     clientReady: Boolean(clientReady),
     lastReadyAt: botRuntimeState.getLastReadyAt(),
     coreApiOk,
@@ -53,4 +90,4 @@ async function getBotHealthStatus({ client, clientReady }) {
   };
 }
 
-module.exports = { getBotHealthStatus };
+module.exports = { getBotHealthStatus, readWhatsappState };
