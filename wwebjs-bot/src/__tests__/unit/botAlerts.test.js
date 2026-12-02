@@ -49,6 +49,15 @@ describe("botAlerts", () => {
     expect(lastDiscordBody().content).not.toMatch(/Reconnexion en cours/);
   });
 
+  it("sends a browser-link-lost alert that does not claim a reconnection", () => {
+    const botAlerts = require("../../lib/botAlerts");
+    botAlerts.notifyBrowserLinkLost();
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(lastDiscordBody().content).toMatch(/Lien avec le navigateur WhatsApp perdu/);
+    expect(lastDiscordBody().content).not.toMatch(/Reconnexion en cours/);
+  });
+
   it("sends immediate disconnect alert by default", () => {
     const botAlerts = require("../../lib/botAlerts");
     botAlerts.notifyDisconnected("NAVIGATION");

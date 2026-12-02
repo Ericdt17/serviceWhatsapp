@@ -213,6 +213,16 @@ function notifyDisconnected(reason) {
   }
 }
 
+/**
+ * The link to the WhatsApp browser closed while WhatsApp stayed connected.
+ * Not a WhatsApp disconnect: nothing reconnects, the bot exits and its process
+ * manager starts a clean one. A startup alert follows when it is back.
+ */
+function notifyBrowserLinkLost() {
+  if (!config().webhookUrl) return;
+  sendBotAlert(msg.waBrowserLinkLost());
+}
+
 function notifyReady() {
   clearDisconnectAlertTimer();
   clearQrStaleTimer();
@@ -493,6 +503,7 @@ module.exports = {
   init,
   notifyAuthFailure,
   notifyDisconnected,
+  notifyBrowserLinkLost,
   notifyWaLogoutRequired,
   notifyReady,
   onQrShown,

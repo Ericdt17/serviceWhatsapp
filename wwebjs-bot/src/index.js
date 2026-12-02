@@ -199,7 +199,7 @@ const browserLink = createBrowserLinkWatch({
     console.error(
       "\n❌ Lost the link to the WhatsApp browser — sends cannot go through."
     );
-    botAlerts.notifyDisconnected("BROWSER_LINK_LOST");
+    botAlerts.notifyBrowserLinkLost();
     exitOnFatalWhatsApp("BROWSER_LINK_LOST");
   },
 });

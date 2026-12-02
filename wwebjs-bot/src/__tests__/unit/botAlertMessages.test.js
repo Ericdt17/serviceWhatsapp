@@ -13,6 +13,12 @@ describe("botAlertMessages", () => {
     expect(msg.startup()).toBe("[LivSight Bot] Bot en ligne — WhatsApp prêt.");
   });
 
+  it("waBrowserLinkLost message", () => {
+    expect(msg.waBrowserLinkLost()).toBe(
+      "[LivSight Bot] Lien avec le navigateur WhatsApp perdu — envois bloqués. Redémarrage du bot."
+    );
+  });
+
   it("waDisconnected message", () => {
     expect(msg.waDisconnected()).toBe(
       "[LivSight Bot] WhatsApp déconnecté. Reconnexion en cours..."
