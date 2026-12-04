@@ -1,5 +1,18 @@
 "use strict";
 
+/**
+ * Puppeteer launch options that leave SIGINT and SIGTERM to the handlers below.
+ *
+ * By default Puppeteer handles them too, and on SIGINT (what PM2 sends on a
+ * restart) it kills Chrome and exits at once. The shutdown below was cut short,
+ * and a session half written to disk can ask for a new QR scan (LIV-234).
+ * SIGHUP stays with Puppeteer: nothing else here closes Chrome on it.
+ */
+const BROWSER_SIGNAL_OPTIONS = Object.freeze({
+  handleSIGINT: false,
+  handleSIGTERM: false,
+});
+
 let shuttingDown = false;
 
 function isShuttingDown() {
@@ -78,6 +91,7 @@ function registerGracefulShutdown(options) {
 }
 
 module.exports = {
+  BROWSER_SIGNAL_OPTIONS,
   isShuttingDown,
   registerGracefulShutdown,
 };

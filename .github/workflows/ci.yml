@@ -223,13 +223,23 @@ jobs:
             echo "→ Checking that the staging .env cannot touch production..."
             bash scripts/check-staging-env.sh .env
 
-            echo "→ Installing dependencies..."
-            npm install --omit=dev
-            mkdir -p logs
+            # Commit the running bot was started from. Restarting for nothing puts the
+            # WhatsApp session at risk, so a docs-only change leaves the bot running.
+            STARTED_FROM_FILE="$DEPLOY_ROOT/.bot-started-from"
+            STARTED_FROM="$(cat "$STARTED_FROM_FILE" 2>/dev/null || true)"
 
-            echo "→ Restarting whatsapp-bot-staging..."
-            pm2 restart whatsapp-bot-staging --update-env || pm2 start ecosystem.bot-staging.config.js
-            pm2 save
+            if pm2 describe whatsapp-bot-staging >/dev/null 2>&1 && bash scripts/can-skip-restart.sh "$STARTED_FROM" HEAD; then
+              echo "→ The bot keeps running."
+            else
+              echo "→ Installing dependencies..."
+              npm install --omit=dev
+              mkdir -p logs
+
+              echo "→ Restarting whatsapp-bot-staging..."
+              pm2 restart whatsapp-bot-staging --update-env || pm2 start ecosystem.bot-staging.config.js
+              pm2 save
+              git rev-parse HEAD > "$STARTED_FROM_FILE"
+            fi
 
             echo "→ Verifying PM2 process..."
             sleep 3

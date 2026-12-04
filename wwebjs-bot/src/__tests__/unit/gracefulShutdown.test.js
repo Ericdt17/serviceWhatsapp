@@ -10,6 +10,14 @@ describe("gracefulShutdown", () => {
     expect(isShuttingDown()).toBe(false);
   });
 
+  it("keeps Puppeteer from handling the signals the bot shuts down on", () => {
+    const { BROWSER_SIGNAL_OPTIONS } = require("../../lib/gracefulShutdown");
+    expect(BROWSER_SIGNAL_OPTIONS).toEqual({
+      handleSIGINT: false,
+      handleSIGTERM: false,
+    });
+  });
+
   it("clearReconnectTimer is called on SIGTERM", async () => {
     const exitSpy = jest.spyOn(process, "exit").mockImplementation(() => {});
     const { registerGracefulShutdown, isShuttingDown } = require("../../lib/gracefulShutdown");

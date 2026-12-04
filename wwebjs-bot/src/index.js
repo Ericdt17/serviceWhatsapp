@@ -32,6 +32,7 @@ const {
   sendIssueReminder: sendIssueReminderToWhatsapp,
 } = require("./lib/issueReminderSend");
 const {
+  BROWSER_SIGNAL_OPTIONS,
   isShuttingDown,
   registerGracefulShutdown,
 } = require("./lib/gracefulShutdown");
@@ -87,6 +88,8 @@ const client = new Client({
   }),
   puppeteer: {
     headless: true,
+    // Restart signals are handled by registerGracefulShutdown, which closes Chrome.
+    ...BROWSER_SIGNAL_OPTIONS,
     // Use bundled Chromium from puppeteer (whatsapp-web.js dependency) unless you
     // override with PUPPETEER_EXECUTABLE_PATH (e.g. system Chrome on a server).
     ...(process.env.PUPPETEER_EXECUTABLE_PATH
